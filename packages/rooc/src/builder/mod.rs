@@ -15,6 +15,8 @@ pub use solvers::Clarabel;
 pub use solvers::CoinCbc;
 #[cfg(feature = "cplex-rs")]
 pub use solvers::Cplex;
+#[cfg(feature = "feasible")]
+pub use solvers::Feasible;
 #[cfg(feature = "highs")]
 pub use solvers::Highs;
 #[cfg(feature = "lpsolve")]

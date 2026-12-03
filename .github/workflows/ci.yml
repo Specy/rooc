@@ -67,6 +67,8 @@ jobs:
             apt_packages: ""
           - feature: clarabel
             apt_packages: ""
+          - feature: feasible
+            apt_packages: ""
           - feature: coin_cbc
             apt_packages: coinor-libcbc-dev pkg-config
           - feature: highs
@@ -108,6 +110,7 @@ jobs:
           --test solver_feature_conformance_tests
           --test good_lp_capability_tests
           --test good_lp_solver_tests
+          --test feasible_solver_tests
 
   max-compatible-open-source:
     name: Maximum compatible open-source features
@@ -116,7 +119,7 @@ jobs:
       APT_PACKAGES: >-
         build-essential cmake clang libclang-dev ninja-build
         coinor-libcbc-dev pkg-config coinor-cbc
-      ROOC_FEATURES: microlp,clarabel,coin_cbc,highs,lpsolve,scip_bundled,lp-solvers
+      ROOC_FEATURES: microlp,clarabel,feasible,coin_cbc,highs,lpsolve,scip_bundled,lp-solvers
 
     steps:
       - name: Check out repository
@@ -157,7 +160,7 @@ jobs:
         build-essential cmake clang libclang-dev ninja-build
         coinor-libcbc-dev pkg-config coinor-cbc
       DOCS_RS: "1"
-      ROOC_FEATURES: microlp,clarabel,coin_cbc,highs,scip_bundled,lp-solvers,cplex-rs
+      ROOC_FEATURES: microlp,clarabel,feasible,coin_cbc,highs,scip_bundled,lp-solvers,cplex-rs
 
     steps:
       - name: Check out repository
@@ -187,7 +190,7 @@ jobs:
     name: WASM and TypeScript
     runs-on: ubuntu-24.04
     env:
-      ROOC_WASM_FEATURES: microlp,clarabel
+      ROOC_WASM_FEATURES: microlp,clarabel,feasible
 
     steps:
       - name: Check out repository

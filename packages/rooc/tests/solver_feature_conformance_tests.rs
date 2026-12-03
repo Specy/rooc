@@ -75,3 +75,9 @@ fn scip_conforms() {
 fn lp_solvers_conforms() {
     assert_conforms(rooc::LpSolvers);
 }
+
+#[cfg(feature = "feasible")]
+#[test]
+fn feasible_conforms() {
+    assert_conforms(rooc::Feasible::new());
+}

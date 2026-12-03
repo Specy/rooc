@@ -8,6 +8,8 @@ mod clarabel;
 mod coin_cbc;
 #[cfg(feature = "cplex-rs")]
 mod cplex;
+#[cfg(feature = "feasible")]
+mod feasible;
 #[cfg(feature = "highs")]
 mod highs;
 #[cfg(feature = "lp-solvers")]
@@ -28,6 +30,8 @@ pub use clarabel::*;
 pub use coin_cbc::*;
 #[cfg(feature = "cplex-rs")]
 pub use cplex::*;
+#[cfg(feature = "feasible")]
+pub use feasible::*;
 #[cfg(feature = "highs")]
 pub use highs::*;
 #[cfg(feature = "lp-solvers")]

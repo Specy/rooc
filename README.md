@@ -56,13 +56,14 @@ The [crate README](./packages/rooc/README.md) covers variables, expressions, con
 Use `Auto` for ROOC's safe general-purpose MILP default. It uses Microlp for every supported model. Use `Microlp::new()` when you need MIP options such as a time limit or mip gap. Select `Clarabel` explicitly for a continuous model.
 
 The Rust crate enables `microlp` and `clarabel` by default. Every other solver
-feature is opt-in. Only the default solvers are implemented entirely in Rust
-and supported in WebAssembly builds.
+feature is opt-in. `microlp`, `clarabel`, and `feasible` are implemented
+entirely in Rust and supported in WebAssembly builds.
 
 | Cargo feature | Pure Rust | WASM | Optional capabilities | Scope | Prerequisite |
 | --- | --- | --- | --- | --- | --- |
 | `microlp` | Yes | Yes | MIP gap, time limit, best bound | LP + MILP | None |
 | `clarabel` | Yes | Yes | Shadow prices | Continuous LP | None |
+| `feasible` | Yes | Yes | Initial solution, MIP gap, time/node/iteration limits, threads, best bound, shadow prices | LP + MILP | None |
 | `coin_cbc` | No | No | Initial solution, MIP gap, time limit, best bound | LP + MILP | Native CBC toolchain |
 | `highs` | No | No | Initial solution, MIP gap, time limit, shadow prices | LP + MILP | Native HiGHS toolchain |
 | `lpsolve` | No | No | Time limit | LP + MILP | Native C build |
@@ -83,7 +84,7 @@ let solver = Highs::new()
     .with_initial_solution([("x", 1.0)]);
 ```
 
-Clarabel and HiGHS provide named shadow prices through the existing
+Clarabel, HiGHS, and Feasible provide named shadow prices through the existing
 `DualValues` solution capability. Reduced costs are not exposed.
 
 Enable an opt-in solver explicitly in `Cargo.toml`:
