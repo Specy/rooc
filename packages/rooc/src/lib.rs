@@ -52,6 +52,8 @@ pub use builder::Clarabel;
 pub use builder::CoinCbc;
 #[cfg(feature = "cplex-rs")]
 pub use builder::Cplex;
+#[cfg(feature = "feasible")]
+pub use builder::Feasible;
 #[cfg(feature = "highs")]
 pub use builder::Highs;
 #[cfg(feature = "lpsolve")]

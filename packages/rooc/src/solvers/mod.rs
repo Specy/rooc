@@ -7,6 +7,8 @@ pub(crate) mod coin_cbc;
 pub mod common;
 #[cfg(feature = "cplex-rs")]
 pub(crate) mod cplex;
+#[cfg(feature = "feasible")]
+pub(crate) mod feasible;
 #[cfg(any(
     feature = "clarabel",
     feature = "coin_cbc",
@@ -44,6 +46,10 @@ pub use coin_cbc::solve_lp_problem_coin_cbc;
 pub use common::*;
 #[cfg(feature = "cplex-rs")]
 pub use cplex::solve_lp_problem_cplex;
+#[cfg(feature = "feasible")]
+pub use feasible::{
+    FeasibleOptions, solve_lp_problem_feasible, solve_lp_problem_feasible_with_options,
+};
 #[cfg(feature = "highs")]
 pub use highs::solve_lp_problem_highs;
 #[cfg(feature = "lp-solvers")]
