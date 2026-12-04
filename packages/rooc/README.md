@@ -123,6 +123,60 @@ model.satisfy();
 
 The builder returns a new value after each call. Assign it back when you build constraints in a loop.
 
+### Special ordered sets
+
+A type 1 special ordered set (`sos1`) allows at most one of its members to be
+nonzero. A type 2 set (`sos2`) allows at most two, and they must be adjacent in
+the order of the set, which is how piecewise-linear functions are modeled.
+Members are listed in order, or given as `(variable, weight)` pairs whose
+weights set the order. Every member needs finite bounds, declared or implied by
+the constraints.
+
+The piecewise-linear function through `(0, 0)`, `(1, 2)` and `(2, 1)`,
+evaluated at `x = 1.5`. Without the set, the weights of the first and last
+point could mix and give 0.75:
+
+```rust
+use rooc::{Auto, ModelBuilder, constraint, sos1, sos2, vars};
+
+let mut model = ModelBuilder::new();
+vars! { model => l[3]: nonneg(0.0, 1.0); };
+
+let solution = model
+    .minimize(2.0 * l[1] + 1.0 * l[2])
+    .with(constraint!(l[0] + l[1] + l[2] == 1.0))
+    .with(constraint!(1.0 * l[1] + 2.0 * l[2] == 1.5))
+    .with_sos(sos2([(l[0], 0.0), (l[1], 1.0), (l[2], 2.0)]).named("pw"))
+    .solve_with(Auto)
+    .unwrap()
+    .into_solution()
+    .unwrap();
+assert!((solution.value() - 1.5).abs() < 1e-9);
+
+// members without weights are ordered as written
+let _set = sos1([l[0], l[1], l[2]]);
+```
+
+In the ROOC language a set is a line of the `s.t.` section:
+
+```text
+sos1 { x, y, z }
+pick_i: sos1 { a_i, b_i } for i in 0..n
+pw: sos2 { 0 * l_0, 2.5 * l_1, 4 * l_2 }
+sos2(i in 0..len(t)) { t[i] * l_i }
+```
+
+The coefficient of a member is its weight. Weights are all or nothing: bare
+members are weighted 1, 2, ... in written order. `sos1` and `sos2` stay valid
+variable and constraint names.
+
+Microlp (and so `Auto`) handles the sets natively. HiGHS, CBC, SCIP, lp_solve,
+CPLEX and `lp-solvers` receive the model with the sets rewritten as binary
+variables and rows (`lower_sos`), and so does any custom `Solver` whose
+`supports_sos` returns `false`. The continuous solvers (Clarabel, the simplex
+solvers and the standard form) reject a model with sets with
+`SolverError::UnsupportedSpecialOrderedSets`.
+
 ## Solve a model
 
 ### Built-in solvers

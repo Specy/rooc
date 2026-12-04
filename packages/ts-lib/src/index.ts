@@ -5,6 +5,7 @@ import {
     JsFunction,
     LinearConstraint as _LinearConstraint,
     LinearModel as _LinearModel,
+    LinearSosConstraint as _LinearSosConstraint,
     Model as _Model,
     OptimalTableau as _OptimalTableau,
     OptimalTableauWithSteps as _OptimalTableauWithSteps,
@@ -28,6 +29,7 @@ import {
     WasmPipeError,
     WasmPipeRunner,
     SerializedLinearModel,
+    SosKind,
     JsPipable
 } from './pkg/rooc.js'
 import {Err, Ok, Result} from 'ts-results-es'
@@ -385,6 +387,7 @@ export class LinearModel {
         objectiveCoefficients?: number[]
         objectiveOffset?: number
         constraints?: LinearConstraint[]
+        sosConstraints?: LinearSosConstraint[]
     } = {}
 
     constructor(instance: _LinearModel) {
@@ -432,6 +435,79 @@ export class LinearModel {
     getConstraints() {
         const variablesCount = this.getVariables().length
         return this.cache.constraints ??= Array.from(this.instance.wasm_get_constraints()).map(c => new LinearConstraint(c, variablesCount))
+    }
+
+    /**
+     * Get the special ordered sets (sos1 / sos2) of the linear model
+     */
+    getSosConstraints() {
+        return this.cache.sosConstraints ??= Array.from(this.instance.wasm_get_sos_constraints()).map(s => new LinearSosConstraint(s))
+    }
+
+    /**
+     * Rewrites the special ordered sets as binary variables and rows, for solvers
+     * that do not support them (such as HiGHS through the LP format).
+     *
+     * The returned model has no sets and the same feasible assignments of the original
+     * variables. The new binaries are appended after the original variables, named
+     * `$sos_0`, `$sos_1`, ..., and the new rows are appended after the original rows.
+     * A model without sets is returned unchanged.
+     * Fails when a set is malformed, when a member has no finite bounds, or when the
+     * bounds of the members show that the model is infeasible.
+     */
+    lowerSos(): Result<LinearModel, string> {
+        try {
+            return Ok(new LinearModel(this.instance.wasm_lower_sos()))
+        } catch (e) {
+            return Err(String(e))
+        }
+    }
+}
+
+/**
+ * A special ordered set of a linear model. In a type 1 set at most one member is nonzero,
+ * in a type 2 set at most two members are nonzero and they are adjacent in the order of
+ * their weights. getWeights()[k] is the weight of the variable at position getIndices()[k]
+ * of the model's getVariables().
+ */
+export class LinearSosConstraint {
+    instance: _LinearSosConstraint
+    private cache: {
+        indices?: number[]
+        weights?: number[]
+    } = {}
+
+    constructor(instance: _LinearSosConstraint) {
+        this.instance = instance;
+    }
+
+    /**
+     * Get the name of the set, empty when it has none
+     */
+    getName() {
+        return this.instance.wasm_get_name()
+    }
+
+    /**
+     * Get the type of the set
+     */
+    getKind(): SosKind {
+        return this.instance.wasm_get_kind()
+    }
+
+    /**
+     * Get the indexes of the member variables, in the order they were given.
+     * An index is the position of the variable in the model's getVariables()
+     */
+    getIndices() {
+        return this.cache.indices ??= Array.from(this.instance.wasm_get_indices())
+    }
+
+    /**
+     * Get the weights of the members, getWeights()[k] is the weight of the variable at getIndices()[k]
+     */
+    getWeights() {
+        return this.cache.weights ??= Array.from(this.instance.wasm_get_weights())
     }
 }
 
@@ -985,7 +1061,16 @@ export type {
     SerializedPreConstraint,
     SerializedPreObjective,
     SerializedPreModel,
+    SerializedPreSosConstraint,
+    SerializedPreSosMembers,
     SerializedModel,
+    SerializedSosConstraint,
+    SerializedSosKind,
+    SerializedLinearModel,
+    SerializedLinearConstraint,
+    SerializedLinearSosConstraint,
+    SerializedComparison,
+    SerializedOptimizationType,
     SerializedPrimitive,
     SerializedSpanned,
     SerializedTuple,
@@ -1007,5 +1092,5 @@ export {
     BinOp,
     Comparison,
     OptimizationType,
-
+    SosKind,
 } from './pkg/rooc.js'

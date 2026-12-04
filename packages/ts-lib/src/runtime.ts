@@ -58,6 +58,7 @@ export enum Pipes {
     StepByStepSimplexPipe = 7,
     MILPSolverPipe = 8,
     AutoSolverPipe = 9,
+    SosLoweringPipe = 10,
 }
 
 export type NamedParameter = {
@@ -271,14 +272,46 @@ export const RUNTIME_BLOCK_FUNCTIONS = new Map([
     makeRuntimeBlockFunctionEntry("exclusive_disjunction", "Logic exclusive disjunction of the elements, true when an odd number of elements is true, alias of xor"),
 ])
 
+/**
+ * A statement of the s.t. section that is not a comparison, such as a special
+ * ordered set. Unlike the block functions, it is not an expression: it is a
+ * whole constraint line. Its name stays a valid variable name.
+ */
+export type RuntimeConstraintForm = {
+    type: "RuntimeConstraintForm";
+    name: string;
+    description: string;
+    /** A short ROOC snippet that shows how the form is written */
+    example: string;
+}
+
+function makeRuntimeConstraintFormEntry(name: string, description: string, example: string): [string, RuntimeConstraintForm] {
+    return [name, {type: "RuntimeConstraintForm", name, description, example}]
+}
+
+export const RUNTIME_CONSTRAINT_FORMS = new Map([
+    makeRuntimeConstraintFormEntry(
+        "sos1",
+        "Special ordered set of type 1: at most one of the listed variables is nonzero. Members are variables, or constant * variable where the constant is the weight that orders them; without weights the written order is used. Weights are all or nothing. A scoped form `sos1(i in 0..n) { x_i }` makes one set over the whole range, a trailing `for` makes one set per iteration",
+        "sos1 { x, y, z }\npick_i: sos1 { a_i, b_i } for i in 0..n\nsos1(i in 0..n) { x_i }"
+    ),
+    makeRuntimeConstraintFormEntry(
+        "sos2",
+        "Special ordered set of type 2: at most two of the listed variables are nonzero, and they are adjacent in the order of their weights, as in a piecewise-linear function. Members are variables, or constant * variable where the constant is the weight; without weights the written order is used. Weights are all or nothing and must be distinct. A scoped form `sos2(i in 0..n) { t[i] * l_i }` makes one set over the whole range, a trailing `for` makes one set per iteration",
+        "sos2 { 0 * l_0, 2.5 * l_1, 4 * l_2 }\npw: sos2(i in 0..len(t)) { t[i] * l_i }"
+    ),
+])
+
 export const RUNTIME_FUNCTIONS = ROOC_RUNTIME_FUNCTIONS.values()
 export const RUNTIME_BLOCK_SCOPED_FUNCTION_NAMES = RUNTIME_BLOCK_SCOPED_FUNCTIONS.values()
 export const RUNTIME_SCOPED_FUNCTION_NAMES = RUNTIME_BLOCK_FUNCTIONS.values()
+export const RUNTIME_CONSTRAINT_FORM_NAMES = RUNTIME_CONSTRAINT_FORMS.values()
 
 export const ROOC_RUNTIME_TOKENS = [
     ...RUNTIME_FUNCTIONS,
     ...RUNTIME_BLOCK_SCOPED_FUNCTION_NAMES,
     ...RUNTIME_SCOPED_FUNCTION_NAMES,
+    ...RUNTIME_CONSTRAINT_FORM_NAMES,
 ]
 
 const fuzzer = new Fuse(ROOC_RUNTIME_TOKENS, {
@@ -431,6 +464,13 @@ export const pipeDescriptions = {
         "Automatically picks the best solver to run for this model",
         PipeDataType.LinearModel,
         PipeDataType.MILPSolution
+    ),
+    [Pipes.SosLoweringPipe]: makePipeDescriptionEntry(
+        Pipes.SosLoweringPipe,
+        "SOS lowering",
+        "Rewrites the special ordered sets (sos1, sos2) as binary variables and constraints, for solvers that do not support them. The added variables are named $sos_0, $sos_1, ...",
+        PipeDataType.LinearModel,
+        PipeDataType.LinearModel
     ),
 } satisfies Record<Pipes, PipeDescription>
 

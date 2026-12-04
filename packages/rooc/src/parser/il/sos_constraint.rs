@@ -46,11 +46,11 @@ export type SerializedPreSosMembers = {
     }
 }
 export type SerializedPreSosConstraint = {
-    name_exp: SerializedSpanned<
+    name_exp?: SerializedSpanned<
         { type: "Variable", value: string } |
         { type: "CompoundVariable", value: SerializedCompoundVariable }
-    > | null,
-    kind: { type: "Sos1" | "Sos2" },
+    >,
+    kind: SerializedSosKind,
     members: SerializedPreSosMembers,
     iteration: SerializedIterableSet[],
     span: InputSpan,

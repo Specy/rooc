@@ -3,10 +3,11 @@
 use super::expr::{Expr, Var, to_exp};
 use super::solution::BuilderSolution;
 use super::solvers::Solver;
+use super::sos::BuilderSos;
 use crate::InputSpan;
 use crate::math::{Comparison, OptimizationType, VariableType};
 use crate::parser::model_transformer::transformer_context::DomainVariable;
-use crate::parser::model_transformer::{Constraint, Model, Objective};
+use crate::parser::model_transformer::{Constraint, Model, Objective, SosConstraint};
 use crate::solvers::{SolveOutcome, SolverError};
 use crate::transformers::linear_model::LinearModel;
 use crate::transformers::linearizer::{LinearizationError, Linearizer};
@@ -65,12 +66,15 @@ impl BuilderConstraint {
 /// [`with`](ModelBuilder::with) / [`with_all`](ModelBuilder::with_all) and set
 /// the objective with [`maximize`](ModelBuilder::maximize),
 /// [`minimize`](ModelBuilder::minimize) or [`satisfy`](ModelBuilder::satisfy),
-/// in any order. Finish by calling [`solve_with`](ModelBuilder::solve_with).
+/// in any order. Special ordered sets are added with
+/// [`with_sos`](ModelBuilder::with_sos). Finish by calling
+/// [`solve_with`](ModelBuilder::solve_with).
 #[derive(Clone)]
 pub struct ModelBuilder {
     variable_names: Vec<String>,
     domain: IndexMap<String, DomainVariable>,
     constraints: Vec<BuilderConstraint>,
+    sos_constraints: Vec<BuilderSos>,
     objective: Option<(OptimizationType, Expr)>,
 }
 
@@ -86,6 +90,7 @@ impl ModelBuilder {
             variable_names: Vec::new(),
             domain: IndexMap::new(),
             constraints: Vec::new(),
+            sos_constraints: Vec::new(),
             objective: None,
         }
     }
@@ -140,6 +145,42 @@ impl ModelBuilder {
         self
     }
 
+    /// Adds a special ordered set to the model, returning the builder for
+    /// chaining. Build the set with [`sos1`](crate::sos1) or
+    /// [`sos2`](crate::sos2).
+    ///
+    /// Solvers that do not support sets natively get the set as binaries and
+    /// rows, see [`solve_with`](ModelBuilder::solve_with).
+    ///
+    /// # Example
+    /// ```
+    /// use rooc::{ModelBuilder, sos1, sos2, vars};
+    ///
+    /// let mut model = ModelBuilder::new();
+    /// vars! { model =>
+    ///     x: real(0.0, 1.0);
+    ///     y: real(0.0, 1.0);
+    ///     l[3]: nonneg(0.0, 1.0);
+    /// };
+    /// let model = model
+    ///     .with_sos(sos1([x, y]))
+    ///     .with_sos(sos2([(l[0], 0.0), (l[1], 2.5), (l[2], 4.0)]).named("pw"));
+    /// let linear = model.linearize().unwrap();
+    /// assert_eq!(linear.sos_constraints().len(), 2);
+    /// assert_eq!(linear.sos_constraints()[1].name(), "pw");
+    /// ```
+    pub fn with_sos(mut self, set: BuilderSos) -> Self {
+        self.sos_constraints.push(set);
+        self
+    }
+
+    /// Adds every special ordered set yielded by an iterator, returning the
+    /// builder for chaining.
+    pub fn with_all_sos(mut self, sets: impl IntoIterator<Item = BuilderSos>) -> Self {
+        self.sos_constraints.extend(sets);
+        self
+    }
+
     /// Sets the objective to maximize `expr`, returning the builder for chaining.
     ///
     /// May be called at any point and overrides any objective set earlier.
@@ -171,11 +212,12 @@ impl ModelBuilder {
             variable_names,
             mut domain,
             constraints,
+            sos_constraints,
             objective,
         } = self;
         // Every declared variable is marked as used so that it survives
         // linearization and its handle always resolves in the solution, even if
-        // it never appears in a constraint or the objective.
+        // it never appears in a constraint, a set or the objective.
         for var in domain.values_mut() {
             var.increment_usage();
         }
@@ -183,10 +225,14 @@ impl ModelBuilder {
             .iter()
             .map(|c| c.to_constraint(&variable_names))
             .collect();
+        let sos_constraints: Vec<SosConstraint> = sos_constraints
+            .iter()
+            .map(|set| set.to_sos_constraint(&variable_names))
+            .collect();
         let (objective_type, objective_expr) =
             objective.unwrap_or((OptimizationType::Satisfy, Expr::Number(0.0)));
         let objective = Objective::new(objective_type, to_exp(&objective_expr, &variable_names));
-        Model::new(objective, constraints, domain)
+        Model::new(objective, constraints, domain).with_sos_constraints(sos_constraints)
     }
 
     /// Linearizes the model into a [`LinearModel`], ready for any solver that

@@ -771,7 +771,7 @@ pub struct SosConstraint {
 pub const ISosConstraint: &'static str = r#"
 export type SerializedSosConstraint = {
     name: string,
-    kind: { type: "Sos1" | "Sos2" },
+    kind: SerializedSosKind,
     members: [string, number][]
 }
 "#;

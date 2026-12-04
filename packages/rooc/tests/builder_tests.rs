@@ -6,9 +6,9 @@
 use indexmap::IndexMap;
 use rooc::builder::{any, sum};
 use rooc::{
-    Assignment, Auto, Clarabel, DualValues, LinearModel, LpSolution, MILPValue, Microlp,
-    ModelBuilder, Solution, SolutionStatus, SolveOutcome, Solver, SolverError, TerminationReason,
-    VariableType, constraint, vars,
+    Assignment, Auto, BuilderError, Clarabel, DualValues, LinearModel, LinearizationError,
+    LpSolution, MILPValue, Microlp, ModelBuilder, Solution, SolutionStatus, SolveOutcome, Solver,
+    SolverError, SosKind, TerminationReason, VariableType, constraint, sos1, sos2, vars,
 };
 
 fn bool_of(v: MILPValue) -> bool {
@@ -626,4 +626,179 @@ fn vars_macro_declares_handles_with_correct_domains() {
         MILPValue::Real(_)
     ));
     assert_eq!(int_of(solution.var_value(count).unwrap()), 4);
+}
+
+// --- Special ordered sets ----------------------------------------------------
+
+/// Without the set the optimum is 6 (every variable at its bound). With it,
+/// only one variable may be nonzero, so the best is x = 3.
+#[test]
+fn a_sos1_set_limits_the_optimum_with_the_default_solver() {
+    let mut model = ModelBuilder::new();
+    vars! { model =>
+        x: real(0.0, 3.0);
+        y: real(0.0, 2.0);
+        z: real(0.0, 1.0);
+    };
+
+    let solution = model
+        .maximize(x + y + z)
+        .with_sos(sos1([x, y, z]))
+        .solve_with(Auto)
+        .expect("model should solve")
+        .into_solution()
+        .expect("an unlimited solve must produce a solution");
+
+    assert!((solution.value() - 3.0).abs() < 1e-9);
+    assert_eq!(solution.numeric_value(x), Some(3.0));
+    assert_eq!(solution.numeric_value(y), Some(0.0));
+    assert_eq!(solution.numeric_value(z), Some(0.0));
+}
+
+/// The piecewise-linear function through (0, 0), (1, 2), (2, 1) at x = 1.5.
+/// The weights l0 and l2 alone would reach 0.75, the set forces the adjacent
+/// l1 and l2 and so the value 1.5.
+fn piecewise_model() -> (ModelBuilder, [rooc::Var; 3]) {
+    let mut model = ModelBuilder::new();
+    vars! { model =>
+        l0: nonneg(0.0, 1.0);
+        l1: nonneg(0.0, 1.0);
+        l2: nonneg(0.0, 1.0);
+    };
+    let model = model
+        .minimize(2.0 * l1 + 1.0 * l2)
+        .with(constraint!(convexity: l0 + l1 + l2 == 1.0))
+        .with(constraint!(at: 1.0 * l1 + 2.0 * l2 == 1.5))
+        .with_sos(sos2([(l0, 0.0), (l1, 1.0), (l2, 2.0)]).named("pw"));
+    (model, [l0, l1, l2])
+}
+
+#[test]
+fn a_sos2_set_picks_adjacent_points_of_a_piecewise_linear_function() {
+    let (model, [l0, l1, l2]) = piecewise_model();
+    let solution = model
+        .solve_with(Microlp::new())
+        .expect("model should solve")
+        .into_solution()
+        .expect("an unlimited solve must produce a solution");
+
+    assert!((solution.value() - 1.5).abs() < 1e-9);
+    assert_eq!(solution.numeric_value(l0), Some(0.0));
+    assert!((solution.numeric_value(l1).unwrap() - 0.5).abs() < 1e-9);
+    assert!((solution.numeric_value(l2).unwrap() - 0.5).abs() < 1e-9);
+    assert!((solution.constraint_value("convexity").unwrap() - 1.0).abs() < 1e-9);
+    assert!((solution.constraint_value("at").unwrap() - 1.5).abs() < 1e-9);
+}
+
+#[test]
+fn set_names_kinds_and_weights_reach_the_linear_model() {
+    let mut model = ModelBuilder::new();
+    vars! { model =>
+        a: real(0.0, 1.0);
+        b: real(0.0, 1.0);
+        c: real(0.0, 1.0);
+        l[3]: nonneg(0.0, 1.0);
+    };
+    let linear = model
+        .with_all_sos([
+            sos1([c, a, b]).named("pick"),
+            sos2([(l[2], 4.0), (l[0], 0.0), (l[1], 2.5)]),
+        ])
+        .linearize()
+        .expect("model should linearize");
+
+    let names = linear.variables();
+    let [pick, pw] = linear.sos_constraints().as_slice() else {
+        panic!("expected two sets, got {:?}", linear.sos_constraints());
+    };
+    assert_eq!(pick.name(), "pick");
+    assert_eq!(pick.kind(), SosKind::Sos1);
+    let members = pick
+        .members()
+        .map(|(index, weight)| (names[index].as_str(), weight))
+        .collect::<Vec<_>>();
+    // bare members are weighted by their position
+    assert_eq!(members, vec![("c", 1.0), ("a", 2.0), ("b", 3.0)]);
+
+    assert_eq!(pw.name(), "");
+    assert_eq!(pw.kind(), SosKind::Sos2);
+    let members = pw
+        .members()
+        .map(|(index, weight)| (names[index].as_str(), weight))
+        .collect::<Vec<_>>();
+    assert_eq!(members, vec![("l_2", 4.0), ("l_0", 0.0), ("l_1", 2.5)]);
+}
+
+#[test]
+fn sets_accept_references_and_integer_weights() {
+    let mut model = ModelBuilder::new();
+    vars! { model => x[3]: real(0.0, 1.0); };
+    let weighted = [(x[0], 0.5), (x[1], 1.5)];
+
+    let set = sos1(&x);
+    assert_eq!(set.members, vec![(x[0], 1.0), (x[1], 2.0), (x[2], 3.0)]);
+    let set = sos2(weighted.iter());
+    assert_eq!(set.members, vec![(x[0], 0.5), (x[1], 1.5)]);
+    let set = sos2([(x[2], 3), (x[0], 1)]).named("ints");
+    assert_eq!(set.members, vec![(x[2], 3.0), (x[0], 1.0)]);
+    assert_eq!(set.name, "ints");
+    assert_eq!(set.kind, SosKind::Sos2);
+}
+
+#[test]
+fn a_malformed_set_is_reported_when_the_model_is_linearized() {
+    let mut model = ModelBuilder::new();
+    vars! { model =>
+        x: real(0.0, 1.0);
+        y: real(0.0, 1.0);
+    };
+    let error = model
+        .maximize(x + y)
+        .with_sos(sos1([x, y, x]).named("twice"))
+        .solve_with(Auto)
+        .err()
+        .expect("a repeated member must be rejected");
+
+    match error {
+        BuilderError::Linearization(LinearizationError::InvalidSpecialOrderedSet {
+            set, ..
+        }) => {
+            assert_eq!(set, "twice")
+        }
+        other => panic!("expected an invalid set, got {other:?}"),
+    }
+}
+
+/// A solver that does not support sets: `solve_with` must lower them before
+/// calling it. It solves the lowered model with microlp.
+struct SetFreeSolver;
+
+impl Solver for SetFreeSolver {
+    type Solution = LpSolution<MILPValue>;
+
+    fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
+        assert!(
+            !model.has_sos(),
+            "a solver without sets must receive a lowered model"
+        );
+        Microlp::new().solve(model)
+    }
+}
+
+#[test]
+fn solve_with_lowers_the_sets_for_a_solver_without_them() {
+    assert!(!SetFreeSolver.supports_sos());
+    let (model, [l0, l1, l2]) = piecewise_model();
+    let solution = model
+        .solve_with(SetFreeSolver)
+        .expect("model should solve")
+        .into_solution()
+        .expect("an unlimited solve must produce a solution");
+
+    assert!((solution.value() - 1.5).abs() < 1e-9);
+    assert_eq!(solution.numeric_value(l0), Some(0.0));
+    assert!((solution.numeric_value(l1).unwrap() - 0.5).abs() < 1e-9);
+    assert!((solution.numeric_value(l2).unwrap() - 0.5).abs() < 1e-9);
+    assert!((solution.constraint_value("at").unwrap() - 1.5).abs() < 1e-9);
+    assert!((solution.eval(&(1.0 * l1 + 2.0 * l2)) - 1.5).abs() < 1e-9);
 }

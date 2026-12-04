@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ModelBuilder, abs, all, any, max, min, sum } from "../src/index";
+import { ModelBuilder, abs, all, any, max, min, sos1, sos2, sum } from "../src/index";
 
 describe("ModelBuilder serialization", () => {
     it("serializes named scalar and array variables deterministically", () => {
@@ -208,6 +208,56 @@ define
             "different model",
         );
         expect(() => other.maximize(quantity)).toThrow("different model");
+    });
+
+    it("serializes special ordered sets as source lines", () => {
+        const model = new ModelBuilder();
+        const { x, y, l } = model.vars({
+            x: model.real(0, 3),
+            y: model.bool(),
+            l: model.nonNegative(0, 1).array(3),
+        });
+        model
+            .minimize(l[1].mul(2).add(l[2]))
+            .with(sos1([x, y]))
+            .with(sos2([[l[0], 0], [l[1], 2.5], [l[2], -1]]).named("pw"))
+            .with(sos1([]), "empty");
+
+        const expected = `min ((\\l_1 * 2) + \\l_2)
+s.t.
+    sos1 { x, y }
+    pw: sos2 { 0 * \\l_0, 2.5 * \\l_1, -1 * \\l_2 }
+    empty: sos1 {}
+define
+    x as Real(0, 3)
+    y as Boolean
+    \\l_0 as NonNegativeReal(0, 1)
+    \\l_1 as NonNegativeReal(0, 1)
+    \\l_2 as NonNegativeReal(0, 1)`;
+
+        // set members count as used, so no keep constraint is added
+        expect(model.toRooc()).toBe(expected);
+        expect(sos2([x, y]).type).toBe("sos2");
+    });
+
+    it("rejects malformed special ordered sets", () => {
+        const model = new ModelBuilder();
+        const { x, y } = model.vars({ x: model.real(0, 1), y: model.real(0, 1) });
+
+        const mixed = [x, [y, 2]] as unknown as Parameters<typeof sos1>[0];
+        expect(() => sos1(mixed)).toThrow("all variables or all [variable, weight] pairs");
+        expect(() => sos1([x.add(1)] as never)).toThrow("must be a variable");
+        expect(() => sos2([[x, Number.NaN], [y, 1]])).toThrow("finite");
+        expect(() => sos2([[x, "1"], [y, 2]] as never)).toThrow("must be a number");
+
+        const other = new ModelBuilder();
+        const foreign = other.var("foreign", other.real(0, 1));
+        expect(() => sos1([x, foreign])).toThrow("different model");
+        expect(() => other.with(sos1([x]))).toThrow("different model");
+
+        model.with(sos1([x, y]).named("pick"));
+        expect(() => model.with(x.le(1).named("pick"))).toThrow("already exists");
+        expect(() => model.with(sos1([x, y]).named("a"), "b")).toThrow("already named");
     });
 
     it("rejects duplicate constraint names", () => {

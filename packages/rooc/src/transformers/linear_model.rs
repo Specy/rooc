@@ -1204,6 +1204,16 @@ impl LinearModel {
         self.optimization_type.clone()
     }
 
+    /// The model with its special ordered sets rewritten as binaries and
+    /// rows, see [`lower_sos`](crate::lower_sos). Throws the error message
+    /// when a set is malformed, when a member is unbounded or when the bounds
+    /// of the members show that the model is infeasible.
+    pub fn wasm_lower_sos(&self) -> Result<LinearModel, String> {
+        crate::transformers::sos::lower_sos(self)
+            .map(|lowered| lowered.into_owned())
+            .map_err(|e| e.to_string())
+    }
+
     pub fn wasm_to_string(&self) -> String {
         format!("{}", self)
     }
