@@ -1353,6 +1353,7 @@ struct MidLinearConstraint {
     lhs: IndexMap<String, f64>,
     rhs: f64,
     comparison: Comparison,
+    span: Option<InputSpan>,
 }
 
 impl MidLinearConstraint {
@@ -1361,16 +1362,19 @@ impl MidLinearConstraint {
     /// # Arguments
     /// * `context` - The linearization context
     /// * `comparison` - The comparison operator
+    /// * `span` - The source statement the row comes from, if any
     pub fn new_from_linearized_context(
         context: LinearizationContext,
         comparison: Comparison,
         name: String,
+        span: Option<InputSpan>,
     ) -> Self {
         MidLinearConstraint {
             lhs: context.current_vars,
             rhs: -context.current_rhs,
             comparison,
             name,
+            span,
         }
     }
 
@@ -1385,7 +1389,12 @@ impl MidLinearConstraint {
             .lhs
             .iter()
             .filter_map(|(name, value)| vars.get(name).map(|index| (*index, *value)));
-        LinearConstraint::new_sparse(terms, self.comparison, self.rhs).with_name(&self.name)
+        let constraint =
+            LinearConstraint::new_sparse(terms, self.comparison, self.rhs).with_name(&self.name);
+        match self.span {
+            Some(span) => constraint.with_source_span(span),
+            None => constraint,
+        }
     }
 }
 
@@ -1415,6 +1424,10 @@ pub struct Linearizer {
     enforced_bounds: BoundsAnalyzer,
     /// Facts already stated as extra rows, so each one is emitted once.
     stated_facts: IndexSet<String>,
+    /// The source statement of the constraint being linearized, `None` while
+    /// the objective is. Every row emitted and every constraint queued in the
+    /// meantime belongs to it.
+    current_span: Option<InputSpan>,
 }
 
 /// Brings an expression to the shape the linearizer works on. Constants are
@@ -1453,9 +1466,16 @@ impl Linearizer {
 
     /// Adds a constraint to be processed.
     ///
+    /// A constraint without a span takes the span of the constraint being
+    /// linearized, as it is one of its auxiliary constraints.
+    ///
     /// # Arguments
     /// * `constraint` - The constraint to add
     pub fn add_constraint(&mut self, constraint: Constraint) {
+        let constraint = match (constraint.span(), &self.current_span) {
+            (None, Some(span)) => constraint.with_span(span.clone()),
+            (Some(_), _) | (None, None) => constraint,
+        };
         self.constraints.push_front(constraint);
     }
 
@@ -1485,7 +1505,10 @@ impl Linearizer {
         let value = exp.linearize(self, requirement)?;
         self.linear_constraints
             .push(MidLinearConstraint::new_from_linearized_context(
-                value, comparison, name,
+                value,
+                comparison,
+                name,
+                self.current_span.clone(),
             ));
         Ok(())
     }
@@ -1589,6 +1612,7 @@ impl Linearizer {
         };
         let linearized_objective = objective_exp.linearize(&mut context, objective_requirement)?;
         while let Some(constraint) = context.pop_constraint() {
+            context.current_span = constraint.span().cloned();
             let is_logic_assertion = constraint.is_logic_assertion();
             let (lhs, op, rhs, name) = constraint.into_parts();
             let lhs = normalize(lhs);

@@ -29,6 +29,7 @@ import {
     WasmPipeError,
     WasmPipeRunner,
     SerializedLinearModel,
+    SerializedSosWarning,
     SosKind,
     JsPipable
 } from './pkg/rooc.js'
@@ -442,6 +443,22 @@ export class LinearModel {
      */
     getSosConstraints() {
         return this.cache.sosConstraints ??= Array.from(this.instance.wasm_get_sos_constraints()).map(s => new LinearSosConstraint(s))
+    }
+
+    /**
+     * Get the special ordered sets that the constraints write out with binaries and
+     * rows, which could be declared as a `sos1` / `sos2` instead: variables switched
+     * off by one-hot binaries, and the binary formulation of a piecewise-linear
+     * function. Each warning has the message, the member names, the rows involved and
+     * the source statements those rows were compiled from, ordered by source position.
+     *
+     * The spans are only there when this model came straight out of the compiler, as
+     * the LinearModel step of a RoocRunnablePipe. A model that went through a
+     * JavaScript pipe or was rebuilt from JSON has no source, and its warnings have
+     * empty `spans` and rows without `span`.
+     */
+    getSosWarnings(): SerializedSosWarning[] {
+        return this.instance.wasm_get_sos_warnings()
     }
 
     /**
@@ -1066,6 +1083,9 @@ export type {
     SerializedModel,
     SerializedSosConstraint,
     SerializedSosKind,
+    SerializedSosPattern,
+    SerializedSosWarning,
+    SerializedSosWarningRow,
     SerializedLinearModel,
     SerializedLinearConstraint,
     SerializedLinearSosConstraint,

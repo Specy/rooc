@@ -42,6 +42,10 @@ pub struct LinearConstraint {
     values: Vec<f64>,
     rhs: f64,
     constraint_type: Comparison,
+    /// The source statement the row was compiled from. It is not serialized:
+    /// a row read back from JSON has no source.
+    #[serde(skip)]
+    source_span: Option<InputSpan>,
 }
 
 /// A [`LinearConstraint`] as it is deserialized, the coefficients may come
@@ -158,6 +162,7 @@ impl LinearConstraint {
             values,
             rhs,
             constraint_type,
+            source_span: None,
         }
     }
 
@@ -165,6 +170,23 @@ impl LinearConstraint {
     pub fn with_name(mut self, name: &str) -> Self {
         self.name = name.to_string();
         self
+    }
+
+    /// Sets the source statement the row was compiled from, see
+    /// [`Self::source_span`].
+    pub fn with_source_span(mut self, span: InputSpan) -> Self {
+        self.source_span = Some(span);
+        self
+    }
+
+    /// Returns the source statement the row was compiled from: the
+    /// constraint that produced it, also for the auxiliary rows its
+    /// linearization added. `None` for rows of the objective, rows added by
+    /// a transformation such as [`lower_sos`](crate::lower_sos), models made
+    /// by the builder and models read back from JSON, since the span is not
+    /// serialized.
+    pub fn source_span(&self) -> Option<&InputSpan> {
+        self.source_span.as_ref()
     }
 
     /// Returns the name of the constraint.
@@ -1212,6 +1234,15 @@ impl LinearModel {
         crate::transformers::sos::lower_sos(self)
             .map(|lowered| lowered.into_owned())
             .map_err(|e| e.to_string())
+    }
+
+    /// The special ordered sets the rows state without declaring them, as
+    /// `SerializedSosWarning[]`, see [`sos_warnings`](crate::sos_warnings).
+    /// The spans are only there for a model that came straight out of the
+    /// compiler, as they are not serialized with the model.
+    pub fn wasm_get_sos_warnings(&self) -> JsValue {
+        serde_wasm_bindgen::to_value(&crate::transformers::sos_detection::sos_warnings(self))
+            .unwrap()
     }
 
     pub fn wasm_to_string(&self) -> String {

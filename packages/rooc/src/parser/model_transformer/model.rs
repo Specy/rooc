@@ -654,6 +654,10 @@ pub struct Constraint {
     /// Whether the source asserted the left-hand side without an explicit
     /// comparison.
     is_logic_assertion: bool,
+    /// The source statement this constraint was compiled from. A statement
+    /// with a trailing `for` gives every constraint it expands to the same
+    /// span. Constraints made by the builder or by the compiler have none.
+    span: Option<InputSpan>,
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen(typescript_custom_section))]
@@ -665,7 +669,8 @@ export type SerializedCondition = {
     constraint_type: SerializedComparison,
     rhs: SerializedExp,
     is_logic_assertion: boolean,
-    name: string
+    name: string,
+    span?: InputSpan
 }
 "#;
 
@@ -684,6 +689,7 @@ impl Constraint {
             constraint_type,
             rhs,
             is_logic_assertion: false,
+            span: None,
         }
     }
 
@@ -695,7 +701,20 @@ impl Constraint {
             constraint_type: Comparison::Equal,
             rhs: Exp::Number(1.0),
             is_logic_assertion: true,
+            span: None,
         }
+    }
+
+    /// Sets the source statement the constraint was compiled from.
+    pub fn with_span(mut self, span: InputSpan) -> Self {
+        self.span = Some(span);
+        self
+    }
+
+    /// Returns the source statement the constraint was compiled from, `None`
+    /// for a constraint made by the builder or by the compiler.
+    pub fn span(&self) -> Option<&InputSpan> {
+        self.span.as_ref()
     }
 
     /// Decomposes the constraint into its components.
@@ -1075,11 +1094,12 @@ pub fn transform_constraint(
     let lhs = constraint.lhs.into_exp(context, fn_context)?;
     let rhs = constraint.rhs.into_exp(context, fn_context)?;
     let name = resolve_name(&constraint.name_exp, context, fn_context)?;
-    if constraint.is_logic_assertion() {
-        Ok(Constraint::new_logic_assertion(lhs, name))
+    let compiled = if constraint.is_logic_assertion() {
+        Constraint::new_logic_assertion(lhs, name)
     } else {
-        Ok(Constraint::new(lhs, constraint.constraint_type, rhs, name))
-    }
+        Constraint::new(lhs, constraint.constraint_type, rhs, name)
+    };
+    Ok(compiled.with_span(constraint.span.clone()))
 }
 
 /// Transforms a pre-constraint with iteration into multiple constraints.
@@ -1461,6 +1481,48 @@ mod serialization_tests {
         );
         let serialized = serde_json::to_value(comparison).unwrap();
         assert_eq!(serialized["is_logic_assertion"], false);
+        // `span?: InputSpan`: null here, undefined through serde_wasm_bindgen
+        assert_eq!(serialized["span"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn compiled_constraints_keep_the_span_of_their_statement() {
+        use indexmap::IndexMap;
+        let source =
+            "min 0\ns.t.\n    x >= 1\n    c_i: x <= i for i in 2..4\ndefine\n    x as Real";
+        let model = crate::RoocParser::new(source.to_string())
+            .parse_and_transform(vec![], &IndexMap::new())
+            .unwrap();
+        let lines = model
+            .constraints()
+            .iter()
+            .map(|constraint| constraint.span().map(|span| span.start_line))
+            .collect::<Vec<_>>();
+        assert_eq!(lines, [Some(3), Some(4), Some(4)]);
+        // the expanded constraints share the statement span
+        assert_eq!(model.constraints()[1].span(), model.constraints()[2].span());
+
+        let serialized = serde_json::to_value(&model.constraints()[1]).unwrap();
+        let mut keys = serialized
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "constraint_type",
+                "is_logic_assertion",
+                "lhs",
+                "name",
+                "rhs",
+                "span"
+            ]
+        );
+        assert_eq!(serialized["span"]["start_line"], 4);
+        assert_eq!(serialized["span"]["tempered"], false);
     }
 
     #[test]

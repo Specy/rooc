@@ -6,9 +6,16 @@
 //! linear in the number of nonzero coefficients. Each recognized set is
 //! returned as a [`SosHint`], which names the variables and the rows involved
 //! and explains, for a user, what was recognized and how it could be written.
+//!
+//! [`sos_warnings`] resolves the hints against their model into
+//! [`SosWarning`] values, with the names of the variables and rows and the
+//! source statements the rows were compiled from, for an editor to show.
 
 use crate::math::{Comparison, SosKind, VariableType};
+#[allow(unused_imports)]
+use crate::prelude::*;
 use crate::transformers::linear_model::{LinearConstraint, LinearModel};
+use crate::utils::InputSpan;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -58,6 +65,44 @@ pub enum SosPattern {
     /// that links each `l_i`, in the order of the members.
     ConvexCombination,
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen(typescript_custom_section))]
+#[allow(non_upper_case_globals)]
+#[cfg(target_arch = "wasm32")]
+const ISosWarning: &'static str = r#"
+export type SerializedSosPattern = {
+    type: "IndicatorBounded" | "ConvexCombination"
+}
+
+/**
+ * A row of a SerializedSosWarning: its position in the constraints of the
+ * linear model, its name (empty when it has none) and the source statement it
+ * was compiled from. The span is absent for a row of the objective, a row
+ * added by a transformation, and every row of a model that did not come
+ * straight out of the compiler (built in code, or read back from JSON).
+ */
+export type SerializedSosWarningRow = {
+    index: number,
+    name: string,
+    span?: InputSpan
+}
+
+/**
+ * A special ordered set that a linear model writes out with binaries and
+ * rows, which could be declared as a sos1 / sos2 instead. variables are the
+ * member names in the order of the set, rows follow the layout of the
+ * pattern, spans are the distinct source statements of the rows in order of
+ * first appearance (empty without source).
+ */
+export type SerializedSosWarning = {
+    kind: SerializedSosKind,
+    pattern: SerializedSosPattern,
+    message: string,
+    variables: string[],
+    rows: SerializedSosWarningRow[],
+    spans: InputSpan[]
+}
+"#;
 
 /// A special ordered set that a model states through its rows, found by
 /// [`detect_sos`].
@@ -134,6 +179,126 @@ impl SosHint {
             }
         }
     }
+}
+
+/// A [`SosHint`] resolved against the model it was found in, so it can be
+/// read, or sent to JavaScript, without the model. See [`sos_warnings`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SosWarning {
+    /// The type of the set
+    pub kind: SosKind,
+    /// The pattern the set was recognized from
+    pub pattern: SosPattern,
+    /// The explanation for the user, see [`SosHint::message`]
+    pub message: String,
+    /// The names of the members, in the order of the set
+    pub variables: Vec<String>,
+    /// The rows that form the pattern, in the order [`SosPattern`] documents
+    pub rows: Vec<SosWarningRow>,
+    /// The distinct source statements of the rows, in order of first
+    /// appearance in [`Self::rows`]. Empty for a model that was not compiled
+    /// from source.
+    pub spans: Vec<InputSpan>,
+}
+
+/// A row of a [`SosWarning`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SosWarningRow {
+    /// The position of the row in [`LinearModel::constraints`]
+    pub index: usize,
+    /// The name of the row, empty when it has none
+    pub name: String,
+    /// The source statement the row was compiled from, see
+    /// [`LinearConstraint::source_span`]
+    pub span: Option<InputSpan>,
+}
+
+impl SosHint {
+    /// Resolves the hint against `model`, which must be the model the hint
+    /// was found in.
+    pub fn to_warning(&self, model: &LinearModel) -> SosWarning {
+        let rows = self
+            .rows
+            .iter()
+            .map(|index| {
+                let row = model.constraints().get(*index);
+                SosWarningRow {
+                    index: *index,
+                    name: row.map(|row| row.name()).unwrap_or_default(),
+                    span: row.and_then(|row| row.source_span().cloned()),
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut spans: Vec<InputSpan> = Vec::new();
+        for span in rows.iter().filter_map(|row| row.span.as_ref()) {
+            if !spans.contains(span) {
+                spans.push(span.clone());
+            }
+        }
+        SosWarning {
+            kind: self.kind,
+            pattern: self.pattern,
+            message: self.message(model),
+            variables: self
+                .variables
+                .iter()
+                .map(|index| variable_name(model, *index))
+                .collect(),
+            rows,
+            spans,
+        }
+    }
+}
+
+/// The sets that the model writes out with binaries and rows, and that could
+/// be declared as `sos1` / `sos2` instead, as warnings for the user: the
+/// hints of [`detect_sos`] resolved against the model.
+///
+/// The warnings are ordered by the position of their first span in the
+/// source, those without spans last, then by their first row. Spans exist
+/// only on a model that came straight out of the compiler: a model made by
+/// the builder or read back from JSON yields warnings without spans, which
+/// still name their rows by index and name.
+///
+/// # Example
+/// ```rust
+/// use indexmap::IndexMap;
+/// use rooc::{Linearizer, RoocParser, SosPattern, sos_warnings};
+///
+/// let source = "max x + y
+/// s.t.
+///     link_x: x <= 4 * b
+///     link_y: y <= 4 * c
+///     pick: b + c <= 1
+/// define
+///     x, y as NonNegativeReal
+///     b, c as Boolean";
+/// let model = RoocParser::new(source.to_string())
+///     .parse_and_transform(vec![], &IndexMap::new())
+///     .unwrap();
+/// let warnings = sos_warnings(&Linearizer::linearize(model).unwrap());
+/// assert_eq!(warnings.len(), 1);
+/// assert_eq!(warnings[0].pattern, SosPattern::IndicatorBounded);
+/// assert_eq!(warnings[0].variables, ["x", "y"]);
+/// assert_eq!(warnings[0].rows[0].name, "pick");
+/// let lines = warnings[0].spans.iter().map(|span| span.start_line).collect::<Vec<_>>();
+/// assert_eq!(lines, [5, 3, 4]);
+/// assert!(warnings[0].message.contains("`sos1 { x, y }`"));
+/// ```
+pub fn sos_warnings(model: &LinearModel) -> Vec<SosWarning> {
+    let mut warnings = detect_sos(model)
+        .iter()
+        .map(|hint| hint.to_warning(model))
+        .collect::<Vec<_>>();
+    warnings.sort_by_key(|warning| {
+        let span = warning.spans.first();
+        (
+            span.is_none(),
+            span.map(|span| (span.start, span.len)),
+            warning.rows.first().map(|row| row.index),
+        )
+    });
+    warnings
 }
 
 /// Finds the special ordered sets that the model writes out with binaries and
@@ -660,11 +825,18 @@ fn row_variables(model: &LinearModel, rows: &[usize]) -> String {
 }
 
 /// How a row is named in a message: its name in quotes, or `#n` for the n-th
-/// row of the model when it has none or the name is an internal one.
+/// row of the model when it has none or the name is an internal one. An
+/// editor user does not see the rows of the linear model, so `#n` is followed
+/// by the line of the source statement when the row has one.
 fn row_label(model: &LinearModel, row: usize) -> String {
-    match model.constraints().get(row).map(|row| row.name()) {
-        Some(name) if !name.is_empty() && !name.starts_with("__") => format!("\"{name}\""),
-        Some(_) | None => format!("#{}", row + 1),
+    match model
+        .constraints()
+        .get(row)
+        .map(|row| (row.name(), row.source_span()))
+    {
+        Some((name, _)) if !name.is_empty() && !name.starts_with("__") => format!("\"{name}\""),
+        Some((_, Some(span))) => format!("#{} (line {})", row + 1, span.start_line),
+        Some((_, None)) | None => format!("#{}", row + 1),
     }
 }
 

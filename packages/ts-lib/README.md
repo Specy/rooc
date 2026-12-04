@@ -179,6 +179,40 @@ LP format, rewrite them as binary variables and constraints first, with
 binaries are named `$sos_0`, `$sos_1`, ... and come after the original
 variables. `LinearModel.getSosConstraints()` lists the sets of a linear model.
 
+### Hints
+
+`LinearModel.getSosWarnings()` finds sets that a model writes out by hand:
+variables switched off by binaries that a row makes one-hot (a `sos1`), and the
+binary formulation of a piecewise-linear function (a `sos2`). Each warning is
+plain data: a `message` with the `sos1 { ... }` / `sos2 { ... }` that could
+replace the binaries, the member names in `variables`, the `rows` involved
+(`index`, `name`, `span`) and the distinct source `spans`, ready to become
+editor markers. Compile the source with the pipe API and ask the linear model:
+
+```ts
+import { PipeDataType, RoocRunnablePipe } from "@specy/rooc";
+import { Pipes } from "@specy/rooc/runtime";
+
+const runner = new RoocRunnablePipe();
+runner.addPipeByName(Pipes.CompilerPipe);
+runner.addPipeByName(Pipes.PreModelPipe);
+runner.addPipeByName(Pipes.ModelPipe);
+runner.addPipeByName(Pipes.LinearModelPipe);
+const steps = runner.run(source).unwrap();
+const linear = steps[steps.length - 1];
+if (linear.type === PipeDataType.LinearModel) {
+    for (const warning of linear.data.getSosWarnings()) {
+        for (const span of warning.spans) {
+            console.log(span.start_line, span.start_column, warning.message);
+        }
+    }
+}
+```
+
+Source positions are not serialized with a linear model, so they are only there
+on the `LinearModel` step itself: a model returned by a JavaScript pipe step or
+rebuilt from JSON gives warnings with empty `spans` and rows without `span`.
+
 ## Solving and reading values
 
 `solve()` is synchronous. Auto is the default general-purpose solver;

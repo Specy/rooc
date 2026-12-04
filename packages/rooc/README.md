@@ -177,6 +177,40 @@ variables and rows (`lower_sos`), and so does any custom `Solver` whose
 solvers and the standard form) reject a model with sets with
 `SolverError::UnsupportedSpecialOrderedSets`.
 
+#### Hints
+
+`sos_warnings` looks for sets that a linear model writes out by hand: variables
+switched off by binaries that a row makes one-hot (`x_i <= U_i * b_i` with
+`sum b_i = 1`, a `sos1`), and the binary formulation of a piecewise-linear
+function (a `sos2`). Each `SosWarning` has a message with the `sos1 { ... }` or
+`sos2 { ... }` that could replace the binaries, the member names, the rows
+involved and the source statements they came from, so an editor can underline
+them. The model is never changed.
+
+```rust
+use indexmap::IndexMap;
+use rooc::{Linearizer, RoocParser, sos_warnings};
+
+let source = "max x + y
+s.t.
+    link_x: x <= 4 * b
+    link_y: y <= 4 * c
+    pick: b + c <= 1
+define
+    x, y as NonNegativeReal
+    b, c as Boolean";
+let model = RoocParser::new(source.to_string())
+    .parse_and_transform(vec![], &IndexMap::new())
+    .unwrap();
+let warnings = sos_warnings(&Linearizer::linearize(model).unwrap());
+assert_eq!(warnings[0].variables, ["x", "y"]);
+assert_eq!(warnings[0].spans[0].start_line, 5); // the `pick` row
+```
+
+Source positions only exist on a model that came straight out of the compiler:
+they are not serialized, so a model built in code or read back from JSON gives
+warnings with empty `spans`, whose rows are still named by index and name.
+
 ## Solve a model
 
 ### Built-in solvers

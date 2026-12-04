@@ -70,6 +70,17 @@ define
         expect(transformed.constraints[0].lhs.type).toBe("Or");
         expect(transformed.constraints[0].is_logic_assertion).toBe(true);
         expect(transformed.constraints[1].is_logic_assertion).toBe(false);
+        // compiled constraints keep the span of their source statement
+        expect(transformed.constraints[0].span?.start_line).toBe(4);
+        expect(transformed.constraints[1].span?.start_line).toBe(5);
+        expect(Object.keys(transformed.constraints[0]).sort()).toEqual([
+            "constraint_type",
+            "is_logic_assertion",
+            "lhs",
+            "name",
+            "rhs",
+            "span",
+        ]);
     });
 
     it("serializes special ordered sets through both compilation stages", () => {
