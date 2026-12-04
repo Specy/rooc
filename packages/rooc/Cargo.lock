@@ -908,9 +908,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "microlp"
-version = "0.6.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8f19803f918039a07f3c32b23716824d8f073543417bdac5b1b8619817e3674"
+checksum = "8cfe5b69a8007b148b682ab74111db65e1e772c4b8475ce4a5e30ec8986a7371"
 dependencies = [
  "log",
  "sprs",

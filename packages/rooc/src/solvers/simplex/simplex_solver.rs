@@ -238,6 +238,9 @@ pub fn solve_real_lp_problem_micro_lp(
             microlp::Error::InvalidOptions(s) => Err(SolverError::Other(s)),
             microlp::Error::InvalidOperation(s) => Err(SolverError::Other(s)),
             microlp::Error::InternalError(s) => Err(SolverError::Other(s)),
+            // `Error` is `#[non_exhaustive]` upstream: keep the message of
+            // any variant added later.
+            other => Err(SolverError::Other(other.to_string())),
         },
     }
 }

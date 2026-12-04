@@ -89,6 +89,20 @@ fn map_termination(reason: MicrolpTermination) -> TerminationReason {
         _ => TerminationReason::TimeLimit,
     }
 }
+/// Reads the value MicroLP computed for a variable as a value of its type.
+///
+/// MicroLP reports an integer or boolean variable's value as computed: within
+/// its integrality tolerance of a whole number, but not always on it, so
+/// `0.9999999` and `1e-9` are normal. The value is rounded to that whole
+/// number; truncating it would turn `0.9999999` into `0`.
+fn milp_value(value: f64, variable_type: &VariableType) -> MILPValue {
+    match variable_type {
+        VariableType::Real(_, _) | VariableType::NonNegativeReal(_, _) => MILPValue::Real(value),
+        VariableType::IntegerRange(_, _) => MILPValue::Int(value.round() as i32),
+        VariableType::Boolean => MILPValue::Bool(value.round() != 0.0),
+    }
+}
+
 /// Solves a mixed-integer linear programming problem using the MicroLP solver.
 ///
 /// Takes a linear model containing real, non-negative real, boolean, and integer variables and returns
@@ -168,7 +182,9 @@ pub fn solve_milp_lp_problem_with(
         let added_var = match var_domain.get_type() {
             VariableType::Real(min, max) => problem.add_var(coeff, (*min, *max)),
             VariableType::Boolean => problem.add_binary_var(coeff),
-            VariableType::IntegerRange(min, max) => problem.add_integer_var(coeff, (*min, *max)),
+            VariableType::IntegerRange(min, max) => {
+                problem.add_integer_var(coeff, (f64::from(*min), f64::from(*max)))
+            }
             VariableType::NonNegativeReal(min, max) => problem.add_var(coeff, (*min, *max)),
         };
         microlp_vars.push(added_var);
@@ -240,13 +256,7 @@ pub fn solve_milp_lp_problem_with(
                 .map(|(v, name)| {
                     let value = solution.var_value(*v);
                     let var_domain = domain.get(name).unwrap();
-                    let value = match var_domain.get_type() {
-                        VariableType::Real(_, _) | VariableType::NonNegativeReal(_, _) => {
-                            MILPValue::Real(value)
-                        }
-                        VariableType::IntegerRange(_, _) => MILPValue::Int(value as i32),
-                        VariableType::Boolean => MILPValue::Bool(value != 0.0),
-                    };
+                    let value = milp_value(value, var_domain.get_type());
                     Assignment {
                         name: name.clone(),
                         value,
@@ -286,6 +296,42 @@ pub fn solve_milp_lp_problem_with(
             Error::InvalidOptions(s) => SolverError::Other(s),
             Error::InvalidOperation(s) => SolverError::Other(s),
             Error::Infeasible => SolverError::Infeasible,
+            // `Error` is `#[non_exhaustive]` upstream: keep the message of
+            // any variant added later.
+            other => SolverError::Other(other.to_string()),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MicroLP reports integer and boolean values within its integrality
+    /// tolerance of a whole number, on either side of it.
+    #[test]
+    fn integer_and_boolean_values_are_rounded_not_truncated() {
+        let integer = VariableType::IntegerRange(0, 10);
+        assert!(matches!(milp_value(0.9999999, &integer), MILPValue::Int(1)));
+        assert!(matches!(milp_value(3.0000001, &integer), MILPValue::Int(3)));
+        assert!(matches!(
+            milp_value(-1.9999999, &integer),
+            MILPValue::Int(-2)
+        ));
+        assert!(matches!(milp_value(-1e-9, &integer), MILPValue::Int(0)));
+
+        let boolean = VariableType::Boolean;
+        assert!(matches!(
+            milp_value(0.9999999, &boolean),
+            MILPValue::Bool(true)
+        ));
+        assert!(matches!(milp_value(1e-9, &boolean), MILPValue::Bool(false)));
+        assert!(matches!(
+            milp_value(-1e-9, &boolean),
+            MILPValue::Bool(false)
+        ));
+
+        let real = VariableType::Real(0.0, 1.0);
+        assert!(matches!(milp_value(0.9999999, &real), MILPValue::Real(v) if v == 0.9999999));
     }
 }
