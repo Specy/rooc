@@ -10,11 +10,14 @@ export {
     Constraint,
     NumericExpression,
     NumericVar,
+    SpecialOrderedSet,
     abs,
     all,
     any,
     max,
     min,
+    sos1,
+    sos2,
     sum,
 } from "./expressions.js";
 export type {
@@ -22,11 +25,15 @@ export type {
     ConstraintRelation,
     ExpressionValue,
     NumericInput,
+    SosType,
+    SosVariable,
+    WeightedSosMember,
 } from "./expressions.js";
 
 export { ModelBuilder, VariableDefinition } from "./model.js";
 export type {
     AnyVariableDefinition,
+    ModelStatement,
     SolveOptions,
     SolverName,
     VariableFromDefinition,

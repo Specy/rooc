@@ -5,10 +5,14 @@ import {
     ModelBuilder,
     NumericExpression,
     NumericVar,
+    SpecialOrderedSet,
     VariableDefinition,
     all,
     any,
+    sos1,
+    sos2,
     sum,
+    type SosType,
 } from "../src/index";
 
 type Equal<A, B> =
@@ -73,6 +77,25 @@ declared.quantity.mul(temperature);
 // @ts-expect-error array descriptors cannot be nested
 model.bool().array(2).array(3);
 
+const bareSet: SpecialOrderedSet = sos1(declared.choices);
+const weightedSet: SpecialOrderedSet = sos2([
+    [declared.weights[0], 0],
+    [declared.weights[1], 2.5],
+    [declared.enabled, 4],
+]).named("pw");
+const mixedVariableKinds: SpecialOrderedSet = sos1([declared.enabled, declared.quantity]);
+type SetType = Expect<Equal<typeof bareSet.type, SosType>>;
+model.with(bareSet).with(weightedSet).withAll([mixedVariableKinds, comparison]);
+
+// @ts-expect-error a set is all variables or all [variable, weight] pairs
+sos1([declared.enabled, [declared.quantity, 2]]);
+// @ts-expect-error members are variables, not expressions
+sos2([declared.quantity.add(1)]);
+// @ts-expect-error weights are numbers
+sos2([[declared.quantity, "1"]]);
+// @ts-expect-error a set name is given with named() or with(), not as an argument
+sos1([declared.enabled], "name");
+
 void arithmetic;
 void conjunction;
 void disjunction;
@@ -83,4 +106,5 @@ type _Assertions =
     | WeightsAreNumeric
     | TemperatureIsNumeric
     | BoolDefinitionIsScalar
-    | BoolArrayDefinition;
+    | BoolArrayDefinition
+    | SetType;

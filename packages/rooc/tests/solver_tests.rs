@@ -7,7 +7,7 @@ pub mod solver_tests {
     use rooc::common::LpSolution;
     use rooc::pipe::{
         CompilerPipe, LinearModelPipe, MILPSolverPipe, ModelPipe, PreModelPipe, RealSolver,
-        StandardLinearModelPipe, TableauPipe,
+        SosLoweringPipe, StandardLinearModelPipe, TableauPipe,
     };
     use rooc::pipe::{PipeContext, PipeRunner};
     use rooc::pipe::{PipeDataType, PipeError, PipeableData, StepByStepSimplexPipe};
@@ -1008,5 +1008,47 @@ define
     "#;
         let solution = solve(source).unwrap();
         assert_correct_named_real_solution(solution, 5.0, &[("x", 2.0)]);
+    }
+
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+    fn the_sos_lowering_pipe_removes_the_sets() {
+        //the piecewise-linear function through (0, 0), (1, 2), (2, 1) at
+        //x = 1.5, the set excludes the 0.75 reached by l_0 and l_2
+        let source = r#"
+    min 2 * l_1 + l_2
+    s.t.
+        l_0 + l_1 + l_2 = 1
+        l_1 + 2 * l_2 = 1.5
+        pw: sos2 { 0 * l_0, 1 * l_1, 2 * l_2 }
+    define
+        l_0, l_1, l_2 as NonNegativeReal(0, 1)
+    "#;
+        let pipe_runner = PipeRunner::new(vec![
+            Box::new(CompilerPipe::new()),
+            Box::new(PreModelPipe::new()),
+            Box::new(ModelPipe::new()),
+            Box::new(LinearModelPipe::new()),
+            Box::new(SosLoweringPipe::new()),
+            Box::new(MILPSolverPipe::new()),
+        ]);
+        let results = pipe_runner
+            .run(
+                PipeableData::String(source.to_string()),
+                &PipeContext::new(vec![], &IndexMap::new()),
+            )
+            .unwrap_or_else(|(error, _)| panic!("the pipe failed: {error}"));
+        let (PipeableData::LinearModel(linear), PipeableData::LinearModel(lowered)) =
+            (&results[4], &results[5])
+        else {
+            panic!("expected the linear model before and after the lowering");
+        };
+        assert!(linear.has_sos());
+        assert!(!lowered.has_sos());
+        assert!(lowered.variables().len() > linear.variables().len());
+        let PipeableData::MILPSolution(solution) = &results[6] else {
+            panic!("expected a solution");
+        };
+        assert_precision(solution.value(), 1.5);
     }
 }

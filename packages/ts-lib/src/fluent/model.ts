@@ -6,6 +6,7 @@ import {
     Constraint,
     NumericExpression,
     NumericVar,
+    SpecialOrderedSet,
     asNumericExpression,
     constraintOwner,
     constraintState,
@@ -15,6 +16,10 @@ import {
     formatRoocNumber,
     serializeConstraint,
     serializeExpression,
+    serializeSos,
+    sosOwner,
+    sosState,
+    sosVariableIds,
     type NumericInput,
     type VariableReference,
 } from "./expressions.js";
@@ -135,10 +140,37 @@ type Declaration = {
     readonly handle: BoolVar | NumericVar;
 };
 
+/** Anything that `ModelBuilder.with()` accepts. */
+export type ModelStatement = Constraint | BooleanExpression | SpecialOrderedSet;
+
 type ModelConstraint = {
-    readonly value: Constraint | BooleanExpression;
+    readonly value: ModelStatement;
     readonly name?: string;
 };
+
+function statementOwner(value: ModelStatement): symbol | undefined {
+    if (value instanceof Constraint) return constraintOwner(value);
+    if (value instanceof SpecialOrderedSet) return sosOwner(value);
+    return expressionOwner(value);
+}
+
+function statementName(value: ModelStatement): string | undefined {
+    if (value instanceof Constraint) return constraintState(value).name;
+    if (value instanceof SpecialOrderedSet) return sosState(value).name;
+    return undefined;
+}
+
+function serializeStatement(value: ModelStatement): string {
+    if (value instanceof Constraint) return serializeConstraint(value);
+    if (value instanceof SpecialOrderedSet) return serializeSos(value);
+    return serializeExpression(value);
+}
+
+function statementVariableIds(value: ModelStatement): ReadonlySet<number> {
+    if (value instanceof Constraint) return constraintVariableIds(value);
+    if (value instanceof SpecialOrderedSet) return sosVariableIds(value);
+    return expressionVariableIds(value);
+}
 
 type Objective = {
     readonly type: "max" | "min";
@@ -424,24 +456,27 @@ export class ModelBuilder {
         return result as VariablesFromDefinitions<D>;
     }
 
-    /** Adds a numeric comparison or a Boolean expression that must be true. */
+    /**
+     * Adds a numeric comparison, a Boolean expression that must be true, or a
+     * special ordered set made with `sos1()` / `sos2()`.
+     */
     with(
-        value: Constraint | BooleanExpression,
+        value: ModelStatement,
         name?: string,
     ): this {
-        if (!(value instanceof Constraint) && !(value instanceof BooleanExpression)) {
+        if (
+            !(value instanceof Constraint) &&
+            !(value instanceof BooleanExpression) &&
+            !(value instanceof SpecialOrderedSet)
+        ) {
             throw new ModelBuilderError(
-                "ModelBuilder.with() expects a constraint or Boolean expression",
+                "ModelBuilder.with() expects a constraint, a Boolean expression or a special ordered set",
                 "construction",
             );
         }
-        this.#assertOwner(
-            value instanceof Constraint ? constraintOwner(value) : expressionOwner(value),
-        );
+        this.#assertOwner(statementOwner(value));
 
-        const embeddedName = value instanceof Constraint
-            ? constraintState(value).name
-            : undefined;
+        const embeddedName = statementName(value);
         if (name !== undefined && embeddedName !== undefined && name !== embeddedName) {
             throw new ModelBuilderError(
                 `Constraint is already named '${embeddedName}' and cannot also be named '${name}'`,
@@ -463,8 +498,8 @@ export class ModelBuilder {
         return this;
     }
 
-    /** Adds every constraint or Boolean assertion from an iterable. */
-    withAll(values: Iterable<Constraint | BooleanExpression>): this {
+    /** Adds every constraint, Boolean assertion or special ordered set from an iterable. */
+    withAll(values: Iterable<ModelStatement>): this {
         for (const value of values) this.with(value);
         return this;
     }
@@ -503,18 +538,13 @@ export class ModelBuilder {
         lines.push("s.t.");
 
         for (const constraint of this.#constraints) {
-            const body = constraint.value instanceof Constraint
-                ? serializeConstraint(constraint.value)
-                : serializeExpression(constraint.value);
+            const body = serializeStatement(constraint.value);
             const prefix = constraint.name
                 ? `${sourceIdentifier(constraint.name)}: `
                 : "";
             lines.push(`    ${prefix}${body}`);
 
-            const ids = constraint.value instanceof Constraint
-                ? constraintVariableIds(constraint.value)
-                : expressionVariableIds(constraint.value);
-            for (const id of ids) usedVariableIds.add(id);
+            for (const id of statementVariableIds(constraint.value)) usedVariableIds.add(id);
         }
 
         const unused = this.#declarations.filter(

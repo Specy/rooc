@@ -70,5 +70,57 @@ define
         expect(transformed.constraints[0].lhs.type).toBe("Or");
         expect(transformed.constraints[0].is_logic_assertion).toBe(true);
         expect(transformed.constraints[1].is_logic_assertion).toBe(false);
+        // compiled constraints keep the span of their source statement
+        expect(transformed.constraints[0].span?.start_line).toBe(4);
+        expect(transformed.constraints[1].span?.start_line).toBe(5);
+        expect(Object.keys(transformed.constraints[0]).sort()).toEqual([
+            "constraint_type",
+            "is_logic_assertion",
+            "lhs",
+            "name",
+            "rhs",
+            "span",
+        ]);
+    });
+
+    it("serializes special ordered sets through both compilation stages", () => {
+        const source = `
+min 0
+s.t.
+    x + y >= 1
+    pick: sos1 { x, y }
+    sos2 { 0 * l_0, 2.5 * l_1, 4 * l_2 }
+    sos1(i in 0..3) { l_i }
+define
+    x, y as Real(0, 1)
+    l_i as NonNegativeReal(0, 1) for i in 0..3
+`;
+        const parser = new RoocParser(source);
+        const preModel = parser.compile().unwrap().serialize();
+
+        expect(preModel.constraints).toHaveLength(1);
+        expect(preModel.sos_constraints).toHaveLength(3);
+        const [pick, weighted, scoped] = preModel.sos_constraints;
+        expect(pick.kind).toEqual({ type: "Sos1" });
+        expect(pick.name_exp?.value).toEqual({ type: "Variable", value: "pick" });
+        expect(pick.members.type).toBe("List");
+        if (pick.members.type !== "List") {
+            throw new Error("expected a list of members");
+        }
+        expect(pick.members.value).toHaveLength(2);
+        expect(weighted.kind).toEqual({ type: "Sos2" });
+        // serde_wasm_bindgen turns None into undefined
+        expect(weighted.name_exp).toBeUndefined();
+        expect(scoped.members.type).toBe("Scoped");
+        expect(scoped.iteration).toEqual([]);
+
+        const model = parser.compileAndTransform().unwrap().serialize();
+
+        expect(model.constraints).toHaveLength(1);
+        expect(model.sos_constraints).toEqual([
+            { name: "pick", kind: { type: "Sos1" }, members: [["x", 1], ["y", 2]] },
+            { name: "", kind: { type: "Sos2" }, members: [["l_0", 0], ["l_1", 2.5], ["l_2", 4]] },
+            { name: "", kind: { type: "Sos1" }, members: [["l_0", 1], ["l_1", 2], ["l_2", 3]] },
+        ]);
     });
 });

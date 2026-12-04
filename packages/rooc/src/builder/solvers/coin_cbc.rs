@@ -57,6 +57,10 @@ impl Solver for CoinCbc {
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_lp_problem_coin_cbc(model)
     }
+
+    fn supports_sos(&self) -> bool {
+        true
+    }
 }
 
 impl Solver for CoinCbcOptions {
@@ -64,5 +68,9 @@ impl Solver for CoinCbcOptions {
 
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_lp_problem_coin_cbc_with_options(model, &self.options)
+    }
+
+    fn supports_sos(&self) -> bool {
+        true
     }
 }

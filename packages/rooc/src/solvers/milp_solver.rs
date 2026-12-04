@@ -3,8 +3,10 @@ use crate::solvers::common::{
     TerminationReason, format_float,
 };
 use crate::transformers::LinearModel;
+use crate::transformers::sos::sos_member_bounds;
 use crate::{
-    Assignment, Comparison, OptimizationType, VariableType, make_constraints_map_from_assignment,
+    Assignment, Comparison, OptimizationType, SosKind, VariableType,
+    make_constraints_map_from_assignment,
 };
 use microlp::{
     ComparisonOp, Error, OptimizationDirection, Problem, SolutionStatus as MicrolpSolutionStatus,
@@ -61,7 +63,18 @@ impl From<MILPValue> for f64 {
 ///
 /// The default is an empty configuration, which reproduces the behaviour of
 /// [`solve_milp_lp_problem`].
+///
+/// New options may be added, so outside this crate the options are built
+/// from [`MilpOptions::default`] and then set through the public fields:
+///
+/// ```rust
+/// use rooc::MilpOptions;
+///
+/// let mut options = MilpOptions::default();
+/// options.node_limit = Some(1000);
+/// ```
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct MilpOptions {
     /// Relative MIP gap at which the branch-and-bound search may stop early.
     /// Must be a non-negative, finite number when set.
@@ -69,7 +82,8 @@ pub struct MilpOptions {
     /// Wall-clock limit for the search.
     pub time_limit: Option<Duration>,
     /// Maximum number of branch-and-bound nodes to explore. Only used in
-    /// MILP problems.
+    /// problems solved with branch and bound: those with integer or boolean
+    /// variables, or with special ordered sets.
     pub node_limit: Option<u64>,
 }
 
@@ -107,6 +121,14 @@ fn milp_value(value: f64, variable_type: &VariableType) -> MILPValue {
 ///
 /// Takes a linear model containing real, non-negative real, boolean, and integer variables and returns
 /// an optimal solution or an error if the problem cannot be solved.
+///
+/// Special ordered sets are passed to MicroLP as they are. Their members
+/// need finite bounds, either declared or implied by the rows: a member
+/// whose declared bound is infinite is declared to MicroLP with the bound
+/// found by [`sos_member_bounds`](crate::sos_member_bounds), never past zero,
+/// while the rows keep enforcing the real one. A model with sets is solved
+/// with branch and bound even without integer variables, so limits and the
+/// `Feasible` status apply to it, and it has no duals.
 ///
 /// # Arguments
 /// * `lp` - The mixed-integer linear programming model to solve
@@ -159,6 +181,9 @@ pub fn solve_milp_lp_problem_with(
     lp: &LinearModel,
     options: &MilpOptions,
 ) -> Result<SolveOutcome<LpSolution<MILPValue>>, SolverError> {
+    // every set is checked here, so MicroLP never panics or refuses a set,
+    // and a member with an infinite declared bound gets a finite one
+    let member_bounds = sos_member_bounds(lp)?;
     let variables = lp.variables();
     let domain = lp.domain();
     let objective = lp.objective();
@@ -179,13 +204,21 @@ pub fn solve_milp_lp_problem_with(
     for (i, var) in variables.iter().enumerate() {
         let var_domain = domain.get(var).unwrap();
         let coeff = objective[i];
+        // only the infinite sides of real members change, the bounds of
+        // booleans and integers are always finite
+        let real_bounds = |min: f64, max: f64| match member_bounds.get(&i) {
+            Some(bounds) => (bounds.declaration.lower, bounds.declaration.upper),
+            None => (min, max),
+        };
         let added_var = match var_domain.get_type() {
-            VariableType::Real(min, max) => problem.add_var(coeff, (*min, *max)),
+            VariableType::Real(min, max) => problem.add_var(coeff, real_bounds(*min, *max)),
             VariableType::Boolean => problem.add_binary_var(coeff),
             VariableType::IntegerRange(min, max) => {
                 problem.add_integer_var(coeff, (f64::from(*min), f64::from(*max)))
             }
-            VariableType::NonNegativeReal(min, max) => problem.add_var(coeff, (*min, *max)),
+            VariableType::NonNegativeReal(min, max) => {
+                problem.add_var(coeff, real_bounds(*min, *max))
+            }
         };
         microlp_vars.push(added_var);
     }
@@ -221,6 +254,20 @@ pub fn solve_milp_lp_problem_with(
             .map(|(i, c)| (microlp_vars[i], c))
             .collect::<Vec<_>>();
         problem.add_constraint(microlp_coeffs, microlp_comparison_type, rhs);
+    }
+    for set in lp
+        .sos_constraints()
+        .iter()
+        .filter(|set| set.constrains_anything())
+    {
+        let members = set
+            .members()
+            .map(|(index, weight)| (microlp_vars[index], weight))
+            .collect::<Vec<_>>();
+        match set.kind() {
+            SosKind::Sos1 => problem.add_sos1_constraint(members),
+            SosKind::Sos2 => problem.add_sos2_constraint(members),
+        }
     }
 
     let mut solve_options = SolveOptions::default();

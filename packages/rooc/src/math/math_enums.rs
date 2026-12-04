@@ -67,6 +67,45 @@ impl FromStr for Comparison {
 }
 
 enum_with_variants_to_string! {
+    pub enum SosKind derives[Debug, PartialEq, Eq, Hash, Clone, Copy, Deserialize] with_wasm {
+        Sos1,
+        Sos2
+    }
+}
+
+impl SosKind {
+    /// The smallest set that constrains anything: one member of a type 1 set
+    /// or two members of a type 2 set are free to take any value.
+    pub fn min_members(&self) -> usize {
+        match self {
+            SosKind::Sos1 => 2,
+            SosKind::Sos2 => 3,
+        }
+    }
+}
+
+impl fmt::Display for SosKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            SosKind::Sos1 => "sos1",
+            SosKind::Sos2 => "sos2",
+        };
+        f.write_str(s)
+    }
+}
+
+impl FromStr for SosKind {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "sos1" => Ok(SosKind::Sos1),
+            "sos2" => Ok(SosKind::Sos2),
+            _ => Err(()),
+        }
+    }
+}
+
+enum_with_variants_to_string! {
 
     pub enum OptimizationType derives[Debug, PartialEq, Clone, Deserialize] with_wasm {
         Min,

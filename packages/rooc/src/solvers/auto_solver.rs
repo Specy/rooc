@@ -1,3 +1,4 @@
+use crate::transformers::sos::validate_sos;
 use crate::{LinearModel, LpSolution, MILPValue, SolveOutcome, SolverError, solve_milp_lp_problem};
 use indexmap::IndexMap;
 
@@ -8,6 +9,8 @@ use indexmap::IndexMap;
 /// correctly, so it is the safe default for `Auto`. The continuous Clarabel solver
 /// is only used when it is selected explicitly ([`solve_real_lp_problem_clarabel`]
 /// or the `Clarabel` builder solver).
+///
+/// Special ordered sets are supported, see [`solve_milp_lp_problem`].
 ///
 /// [`solve_real_lp_problem_clarabel`]: crate::solve_real_lp_problem_clarabel
 ///
@@ -46,6 +49,9 @@ use indexmap::IndexMap;
 /// let solution = auto_solver(&model).unwrap().into_solution().unwrap();
 /// ```
 pub fn auto_solver(lp: &LinearModel) -> Result<SolveOutcome<LpSolution<MILPValue>>, SolverError> {
+    // a model without variables is answered below without a solver, so its
+    // sets are checked here: they can only be empty, which constrains nothing
+    validate_sos(lp)?;
     if lp.domain().is_empty() {
         // A variable-free model still carries a constant objective (the offset).
         // There is nothing to search, so this is trivially optimal.

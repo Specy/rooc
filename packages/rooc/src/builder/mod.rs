@@ -5,6 +5,7 @@ mod macros;
 mod model;
 mod solution;
 pub mod solvers;
+mod sos;
 
 pub use expr::{Expr, Var, abs, all, any, max, min, sum};
 pub use model::{BuilderConstraint, BuilderError, ModelBuilder};
@@ -26,3 +27,4 @@ pub use solvers::Scip;
 #[cfg(feature = "microlp")]
 pub use solvers::{Auto, Microlp};
 pub use solvers::{ConstraintValues, DualValues, ReducedCosts, Solution, SolveStatus, Solver};
+pub use sos::{BuilderSos, IntoSosMember, sos1, sos2};

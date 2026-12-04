@@ -16,6 +16,7 @@ use crate::solvers::{
     Assignment, LpSolution, SolutionStatus, SolveOutcome, SolverError, TerminationReason,
 };
 use crate::transformers::LinearModel;
+use crate::transformers::sos::lower_sos;
 #[cfg(any(feature = "clarabel", feature = "highs"))]
 use ::good_lp::DualValues as GoodLpDualValues;
 #[cfg(any(
@@ -91,6 +92,17 @@ impl GoodLpOptions {
 
 /// Solves a ROOC linear model through any compatible `good_lp` backend.
 ///
+/// Special ordered sets are lowered to binaries and rows with [`lower_sos`]
+/// first, and the lowered model is what the backend solves. Only what
+/// belongs to `lp` is reported: the values of its variables and the activity
+/// and duals of its rows. good_lp wraps native sets for CBC and lp_solve
+/// only, and neither wrapper can be relied on (CBC ignores continuous
+/// members, and the lp_solve call is compiled out of release builds), so no
+/// backend gets them natively.
+///
+/// The closures that read the solution also get the model that was solved,
+/// which is `lp` itself when it has no sets.
+///
 /// `extract_best_bound` reports the best objective bound the backend proved, in
 /// the same space as the returned objective value. Every backend but CBC hides
 /// that bound behind a private field and so returns `None`.
@@ -108,14 +120,19 @@ where
     R: GoodLpSolution,
     C: FnOnce(M, &[(String, Variable)]) -> Result<M, SolverError>,
     V: FnOnce(&R) -> Result<(), SolverError>,
-    D: FnOnce(&mut R, &[(String, ConstraintReference)]) -> IndexMap<String, f64>,
-    B: FnOnce(&R) -> Option<f64>,
+    D: FnOnce(&mut R, &[(String, ConstraintReference)], &LinearModel) -> IndexMap<String, f64>,
+    B: FnOnce(&R, &LinearModel) -> Option<f64>,
 {
-    let variables = lp.variables();
-    if lp.objective().len() != variables.len() {
+    let lowered = lower_sos(lp)?;
+    let solved: &LinearModel = &lowered;
+    // lowering appends its variables and rows, so the ones of `lp` come first
+    let original_variables = lp.variables().len();
+    let original_rows = lp.constraints().len();
+    let variables = solved.variables();
+    if solved.objective().len() != variables.len() {
         return Err(SolverError::Other(format!(
             "objective length {} does not match variable count {}",
-            lp.objective().len(),
+            solved.objective().len(),
             variables.len()
         )));
     }
@@ -123,7 +140,7 @@ where
     let mut problem_variables = ProblemVariables::new();
     let mut created_variables = Vec::with_capacity(variables.len());
     for name in variables {
-        let domain = lp.domain().get(name).ok_or_else(|| {
+        let domain = solved.domain().get(name).ok_or_else(|| {
             SolverError::Other(format!("variable {name} is missing from the model domain"))
         })?;
         let definition = variable_definition(name, domain.get_type());
@@ -131,17 +148,17 @@ where
         created_variables.push((name.clone(), variable));
     }
 
-    let objective_direction = match lp.optimization_type() {
+    let objective_direction = match solved.optimization_type() {
         OptimizationType::Min | OptimizationType::Satisfy => {
             ::good_lp::solvers::ObjectiveDirection::Minimisation
         }
         OptimizationType::Max => ::good_lp::solvers::ObjectiveDirection::Maximisation,
     };
-    let objective = match lp.optimization_type() {
+    let objective = match solved.optimization_type() {
         OptimizationType::Satisfy => Expression::from(0.0),
         OptimizationType::Min | OptimizationType::Max => {
-            created_variables.iter().zip(lp.objective()).fold(
-                Expression::from(lp.objective_offset()),
+            created_variables.iter().zip(solved.objective()).fold(
+                Expression::from(solved.objective_offset()),
                 |expression, ((_, variable), coefficient)| expression + *coefficient * *variable,
             )
         }
@@ -150,8 +167,8 @@ where
     let mut model = problem_variables
         .optimise(objective_direction, objective)
         .using(solver);
-    let mut constraint_references = Vec::with_capacity(lp.constraints().len());
-    for constraint in lp.constraints() {
+    let mut constraint_references = Vec::with_capacity(solved.constraints().len());
+    for constraint in solved.constraints() {
         if let Some(index) = constraint.indices().last()
             && *index >= variables.len()
         {
@@ -186,13 +203,18 @@ where
         constraint_references.push((constraint_name, reference));
     }
 
-    let model = configure_model(model, &created_variables)?;
+    // an initial solution names variables of `lp`, never the added binaries
+    let model = configure_model(model, &created_variables[..original_variables])?;
     let mut solution = model.solve().map_err(map_resolution_error)?;
     validate_solution(&solution)?;
-    let best_bound = extract_best_bound(&solution);
-    let shadow_prices = extract_duals(&mut solution, &constraint_references);
+    let best_bound = extract_best_bound(&solution, solved);
+    let shadow_prices = extract_duals(
+        &mut solution,
+        &constraint_references[..original_rows],
+        solved,
+    );
 
-    let assignment = created_variables
+    let assignment = created_variables[..original_variables]
         .iter()
         .map(|(name, variable)| Assignment {
             name: name.clone(),
@@ -366,5 +388,113 @@ fn map_resolution_error(error: ResolutionError) -> SolverError {
         ResolutionError::Infeasible => SolverError::Infeasible,
         ResolutionError::Other(message) => SolverError::Other(message.to_string()),
         ResolutionError::Str(message) => SolverError::Other(message),
+    }
+}
+
+/// Whether the model has boolean or integer variables, so that a backend
+/// solves it with branch and bound.
+#[cfg(any(feature = "coin_cbc", feature = "highs"))]
+pub(crate) fn has_integer_variables(model: &LinearModel) -> bool {
+    model
+        .domain()
+        .values()
+        .any(|variable| match variable.get_type() {
+            VariableType::Boolean | VariableType::IntegerRange(_, _) => true,
+            VariableType::Real(_, _) | VariableType::NonNegativeReal(_, _) => false,
+        })
+}
+
+#[cfg(all(test, feature = "clarabel"))]
+mod tests {
+    use super::*;
+    use crate::math::SosKind;
+    use std::cell::Cell;
+
+    fn model() -> LinearModel {
+        let mut model = LinearModel::new();
+        model.add_variable("x", VariableType::NonNegativeReal(0.0, 1.0));
+        model.add_variable("y", VariableType::NonNegativeReal(0.0, 1.0));
+        model.add_variable("z", VariableType::NonNegativeReal(0.0, 0.0));
+        model.set_objective(vec![1.0, 1.0, 1.0], OptimizationType::Max);
+        model.add_named_constraint(vec![1.0, 1.0], Comparison::LessOrEqual, 5.0, "cap");
+        model
+    }
+
+    /// Solves through the shared scaffolding with Clarabel, which panics on
+    /// integer variables: only sets that lower to no binaries can be solved
+    /// here, the backends with integer variables are tested in
+    /// `tests/sos_tests.rs`.
+    fn solve(lp: &LinearModel) -> Result<SolveOutcome<LpSolution<f64>>, SolverError> {
+        solve_with_good_lp(
+            lp,
+            ::good_lp::clarabel,
+            |model, _| Ok(model),
+            |_| Ok(()),
+            |_, _, _| IndexMap::new(),
+            |_, _| None,
+        )
+    }
+
+    #[test]
+    fn sets_are_validated_and_bounded_before_solving() {
+        let mut malformed = model();
+        malformed.add_named_sos(SosKind::Sos1, [(0, 1.0), (1, 2.0)], "pick");
+        malformed.add_sos1([(0, 1.0), (0, 2.0)]);
+        assert!(matches!(
+            solve(&malformed),
+            Err(SolverError::InvalidSpecialOrderedSet { set, .. }) if set == "#2"
+        ));
+
+        let mut unbounded = model();
+        unbounded.add_variable("w", VariableType::non_negative_real());
+        unbounded.add_named_sos(SosKind::Sos1, [(0, 1.0), (3, 2.0)], "pick");
+        assert!(matches!(
+            solve(&unbounded),
+            Err(SolverError::UnboundedSosMember { set, variables })
+                if set == "pick" && variables == ["w"]
+        ));
+    }
+
+    /// Sets that lower to no binaries: a set too small to constrain
+    /// anything, and one where a single member can be nonzero.
+    #[test]
+    fn the_solution_belongs_to_the_original_model() {
+        let mut lp = model();
+        lp.add_sos1([(0, 1.0)]);
+        lp.add_sos2([(0, 1.0), (1, 2.0)]);
+        lp.add_sos1([(0, 1.0), (2, 2.0)]);
+        let seen_rows = Cell::new(usize::MAX);
+        let seen_variables = Cell::new(usize::MAX);
+        let solution = solve_with_good_lp(
+            &lp,
+            ::good_lp::clarabel,
+            |model, variables| {
+                seen_variables.set(variables.len());
+                Ok(model)
+            },
+            |_| Ok(()),
+            |_, references, solved| {
+                assert!(!solved.has_sos());
+                seen_rows.set(references.len());
+                IndexMap::new()
+            },
+            |_, solved| {
+                assert_eq!(solved.variables(), lp.variables());
+                None
+            },
+        )
+        .unwrap()
+        .into_solution()
+        .unwrap();
+        assert_eq!(seen_variables.get(), 3);
+        assert_eq!(seen_rows.get(), 1);
+        assert!((solution.value() - 2.0).abs() < 1e-6);
+        let names = solution
+            .assignment()
+            .iter()
+            .map(|assignment| assignment.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["x", "y", "z"]);
+        assert_eq!(solution.constraints().keys().collect::<Vec<_>>(), ["cap"]);
     }
 }

@@ -2,6 +2,7 @@ use crate::math::{Comparison, OptimizationType, VariableType};
 use crate::parser::model_transformer::DomainVariable;
 use crate::solvers::{SolverError, find_invalid_variables};
 use crate::transformers::linear_model::{LinearConstraint, LinearModel};
+use crate::transformers::sos::reject_sos;
 use crate::transformers::standard_linear_model::{EqualityConstraint, StandardLinearModel};
 use crate::utils::{InputSpan, remove_many};
 
@@ -40,6 +41,8 @@ use crate::utils::{InputSpan, remove_many};
 ///
 /// ```
 pub fn to_standard_form(problem: LinearModel) -> Result<StandardLinearModel, SolverError> {
+    // the standard form has no place for sets, and `into_parts` drops them
+    reject_sos(&problem, "The conversion to standard form")?;
     let (
         mut objective,
         optimization_type,

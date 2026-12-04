@@ -63,8 +63,9 @@ pub use builder::Scip;
 #[cfg(feature = "microlp")]
 pub use builder::{Auto, Microlp};
 pub use builder::{
-    BuilderConstraint, BuilderError, BuilderSolution, ConstraintValues, DualValues, Expr,
-    ModelBuilder, ReducedCosts, Solution, SolveStatus, Solver, Var,
+    BuilderConstraint, BuilderError, BuilderSolution, BuilderSos, ConstraintValues, DualValues,
+    Expr, IntoSosMember, ModelBuilder, ReducedCosts, Solution, SolveStatus, Solver, Var, sos1,
+    sos2,
 };
 pub use math::*;
 pub use parser::*;

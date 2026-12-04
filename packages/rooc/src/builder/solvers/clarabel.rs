@@ -14,4 +14,9 @@ impl Solver for Clarabel {
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_real_lp_problem_clarabel(model)
     }
+
+    // Clarabel rejects the sets itself: lowering them would hand it binaries
+    fn supports_sos(&self) -> bool {
+        true
+    }
 }

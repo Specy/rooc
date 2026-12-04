@@ -1,10 +1,14 @@
-use crate::math::{BinOp, UnOp, VariableType};
+use crate::math::{BinOp, Comparison, UnOp, VariableType};
 use crate::parser::model_transformer::{Constraint, DomainVariable, Exp};
+use crate::transformers::linear_model::{LinearConstraint, LinearModel};
 use indexmap::{IndexMap, IndexSet};
 use std::collections::VecDeque;
 
 const DEFAULT_TOLERANCE: f64 = 1e-9;
 const DEFAULT_MAX_STEPS: usize = 10_000;
+/// Row visits granted per row on top of the default budget, so that every row
+/// of a large model is still looked at more than once.
+const STEPS_PER_ROW: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Bounds {
@@ -144,6 +148,46 @@ impl Default for BoundsOptions {
     }
 }
 
+impl BoundsOptions {
+    /// The default options with a step budget that grows with the model: a
+    /// fixed budget would stop before the last rows of a large model were
+    /// visited even once.
+    fn for_rows(rows: usize) -> Self {
+        Self {
+            max_steps: DEFAULT_MAX_STEPS.max(rows.saturating_mul(STEPS_PER_ROW)),
+            ..Self::default()
+        }
+    }
+}
+
+/// A constraint as bound propagation sees it.
+enum PropagationRow<'a> {
+    /// An affine row, each variable is tightened against the others.
+    Affine {
+        form: AffineForm,
+        comparison: Comparison,
+    },
+    /// Any other constraint, tightened through the shape of its expressions.
+    Expression(&'a Constraint),
+}
+
+/// Which constraints take part in bound propagation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PropagationScope {
+    /// Every constraint: the bounds describe the feasible region of the model.
+    AllConstraints,
+    /// Affine constraints only. The linearizer emits those rows as they are,
+    /// so the bounds they imply hold in the linear model however the other
+    /// constraints get rewritten.
+    AffineConstraints,
+}
+
+/// Whether the expression is affine in the model variables: sums, differences
+/// and constant scalings of variables and numbers.
+pub(crate) fn is_affine(exp: &Exp) -> bool {
+    AffineForm::from_exp(exp).is_some()
+}
+
 #[derive(Debug, Clone)]
 struct AffineForm {
     coefficients: IndexMap<String, f64>,
@@ -155,6 +199,25 @@ impl AffineForm {
         let mut lhs = Self::from_exp(constraint.lhs())?;
         lhs.merge(Self::from_exp(constraint.rhs())?, -1.0);
         Some(lhs)
+    }
+
+    /// The row of a linear model as `terms - rhs`, which the comparison then
+    /// relates to zero. Rows are read as they are stored, without going
+    /// through an expression: a long row would nest too deep to walk.
+    fn from_linear_constraint(constraint: &LinearConstraint, variables: &[String]) -> Self {
+        let mut form = Self {
+            coefficients: IndexMap::new(),
+            constant: -constraint.rhs(),
+        };
+        for (index, coefficient) in constraint.terms() {
+            // an index outside the model names no variable, so it bounds none
+            if let Some(name) = variables.get(index)
+                && coefficient != 0.0
+            {
+                form.coefficients.insert(name.clone(), coefficient);
+            }
+        }
+        form
     }
 
     fn from_exp(exp: &Exp) -> Option<Self> {
@@ -268,7 +331,68 @@ impl BoundsAnalyzer {
         domain: &IndexMap<String, DomainVariable>,
         constraints: &[Constraint],
     ) -> Self {
-        Self::analyze_with_options(domain, constraints, BoundsOptions::default())
+        Self::analyze_with_options(
+            domain,
+            constraints,
+            BoundsOptions::for_rows(constraints.len()),
+        )
+    }
+
+    /// Bounds implied by the declared domains and the rows of a linear model.
+    pub(crate) fn analyze_linear_model(model: &LinearModel) -> Self {
+        let rows = model
+            .constraints()
+            .iter()
+            .map(|constraint| PropagationRow::Affine {
+                form: AffineForm::from_linear_constraint(constraint, model.variables()),
+                comparison: *constraint.constraint_type(),
+            })
+            .collect::<Vec<_>>();
+        let options = BoundsOptions::for_rows(rows.len());
+        let mut analyzer = Self {
+            tolerance: options.tolerance,
+            ..Self::from_domain(model.domain())
+        };
+        analyzer.propagate_rows(&rows, options.max_steps);
+        analyzer
+    }
+
+    /// Whether propagation proved that the constraints contradict each other.
+    /// The bounds are then left as they were when it was found, so an
+    /// unbounded variable says nothing about the model.
+    pub(crate) fn detected_infeasible(&self) -> bool {
+        self.detected_infeasible
+    }
+
+    /// The bounds of a variable by name, unbounded when the analyzer does not
+    /// know it.
+    pub(crate) fn variable_bounds(&self, name: &str) -> Bounds {
+        self.variable_bounds
+            .get(name)
+            .copied()
+            .unwrap_or(Bounds::UNBOUNDED)
+    }
+
+    /// Bounds implied by the declared domains and the affine constraints
+    /// alone. Unlike the bounds of [`BoundsAnalyzer::analyze`], which may come
+    /// from a constraint that the linearizer later rewrites, these stay
+    /// enforced by the linear model: a rewrite that drops part of an
+    /// expression can rely on them without anything else.
+    pub(crate) fn analyze_affine(
+        domain: &IndexMap<String, DomainVariable>,
+        constraints: &[Constraint],
+    ) -> Self {
+        let options = BoundsOptions::for_rows(constraints.len());
+        let mut analyzer = Self {
+            tolerance: options.tolerance,
+            ..Self::from_domain(domain)
+        };
+        analyzer.propagate_constraints(
+            constraints,
+            options.max_steps,
+            PropagationScope::AffineConstraints,
+        );
+        analyzer
     }
 
     fn analyze_with_options(
@@ -280,7 +404,11 @@ impl BoundsAnalyzer {
             tolerance: options.tolerance,
             ..Self::from_domain(domain)
         };
-        analyzer.propagate_affine_constraints(constraints, options.max_steps);
+        analyzer.propagate_constraints(
+            constraints,
+            options.max_steps,
+            PropagationScope::AllConstraints,
+        );
         analyzer
     }
 
@@ -413,28 +541,49 @@ impl BoundsAnalyzer {
         }
     }
 
-    fn propagate_affine_constraints(&mut self, constraints: &[Constraint], max_steps: usize) {
-        let forms = constraints
+    fn propagate_constraints(
+        &mut self,
+        constraints: &[Constraint],
+        max_steps: usize,
+        scope: PropagationScope,
+    ) {
+        let rows = constraints
             .iter()
-            .map(AffineForm::from_constraint)
+            .filter_map(|constraint| match AffineForm::from_constraint(constraint) {
+                Some(form) => Some(PropagationRow::Affine {
+                    form,
+                    comparison: constraint.constraint_type(),
+                }),
+                None => match scope {
+                    PropagationScope::AllConstraints => {
+                        Some(PropagationRow::Expression(constraint))
+                    }
+                    PropagationScope::AffineConstraints => None,
+                },
+            })
             .collect::<Vec<_>>();
+        self.propagate_rows(&rows, max_steps);
+    }
+
+    fn propagate_rows(&mut self, rows: &[PropagationRow], max_steps: usize) {
         let mut dependencies: IndexMap<String, Vec<usize>> = IndexMap::new();
-        for (index, constraint) in constraints.iter().enumerate() {
-            let names = if let Some(form) = &forms[index] {
-                form.coefficients.keys().cloned().collect()
-            } else {
-                let mut names = IndexSet::new();
-                collect_variables(constraint.lhs(), &mut names);
-                collect_variables(constraint.rhs(), &mut names);
-                names
+        for (index, row) in rows.iter().enumerate() {
+            let names: IndexSet<String> = match row {
+                PropagationRow::Affine { form, .. } => form.coefficients.keys().cloned().collect(),
+                PropagationRow::Expression(constraint) => {
+                    let mut names = IndexSet::new();
+                    collect_variables(constraint.lhs(), &mut names);
+                    collect_variables(constraint.rhs(), &mut names);
+                    names
+                }
             };
             for name in names {
                 dependencies.entry(name).or_default().push(index);
             }
         }
 
-        let mut queue = (0..constraints.len()).collect::<VecDeque<_>>();
-        let mut queued = vec![true; constraints.len()];
+        let mut queue = (0..rows.len()).collect::<VecDeque<_>>();
+        let mut queued = vec![true; rows.len()];
         let mut steps = 0usize;
         while let Some(index) = queue.pop_front() {
             queued[index] = false;
@@ -443,13 +592,15 @@ impl BoundsAnalyzer {
                 break;
             }
             steps += 1;
-            let required = required_bounds(constraints[index].constraint_type());
             let mut changed = IndexSet::new();
-            if let Some(form) = &forms[index] {
-                changed
-                    .extend(self.tighten_affine_form(form, constraints[index].constraint_type()));
-            } else {
-                self.tighten_constraint_expression(&constraints[index], required, &mut changed);
+            match &rows[index] {
+                PropagationRow::Affine { form, comparison } => {
+                    changed.extend(self.tighten_affine_form(form, *comparison));
+                }
+                PropagationRow::Expression(constraint) => {
+                    let required = required_bounds(constraint.constraint_type());
+                    self.tighten_constraint_expression(constraint, required, &mut changed);
+                }
             }
             if self.detected_infeasible {
                 // every bound recorded so far is a valid implication of the
@@ -473,7 +624,7 @@ impl BoundsAnalyzer {
     fn tighten_affine_form(
         &mut self,
         form: &AffineForm,
-        comparison: crate::math::Comparison,
+        comparison: Comparison,
     ) -> IndexSet<String> {
         let required = required_bounds(comparison);
         let mut changed = IndexSet::new();
@@ -647,15 +798,11 @@ impl BoundsAnalyzer {
     }
 }
 
-fn required_bounds(comparison: crate::math::Comparison) -> Bounds {
+fn required_bounds(comparison: Comparison) -> Bounds {
     match comparison {
-        crate::math::Comparison::LessOrEqual | crate::math::Comparison::Less => {
-            Bounds::new(f64::NEG_INFINITY, 0.0)
-        }
-        crate::math::Comparison::GreaterOrEqual | crate::math::Comparison::Greater => {
-            Bounds::new(0.0, f64::INFINITY)
-        }
-        crate::math::Comparison::Equal => Bounds::singleton(0.0),
+        Comparison::LessOrEqual | Comparison::Less => Bounds::new(f64::NEG_INFINITY, 0.0),
+        Comparison::GreaterOrEqual | Comparison::Greater => Bounds::new(0.0, f64::INFINITY),
+        Comparison::Equal => Bounds::singleton(0.0),
     }
 }
 
@@ -688,6 +835,7 @@ mod tests {
     use super::{Bounds, BoundsAnalyzer, BoundsOptions, DEFAULT_TOLERANCE};
     use crate::math::{BinOp, Comparison, VariableType};
     use crate::parser::model_transformer::{Constraint, DomainVariable, Exp};
+    use crate::transformers::linear_model::LinearModel;
     use crate::utils::InputSpan;
     use indexmap::IndexMap;
 
@@ -825,6 +973,109 @@ mod tests {
         assert_eq!(
             analyzer.variable_bounds["x"],
             Bounds::new(f64::NEG_INFINITY, 3.5)
+        );
+    }
+
+    #[test]
+    fn affine_analysis_ignores_bounds_implied_by_nonlinear_constraints() {
+        let domain = domain_with(&[
+            ("x", VariableType::Real(f64::NEG_INFINITY, f64::INFINITY)),
+            ("y", VariableType::Real(f64::NEG_INFINITY, f64::INFINITY)),
+        ]);
+        let constraints = vec![
+            // abs { x } <= x proves x >= 0, but only for as long as the
+            // constraint is not rewritten
+            Constraint::new(
+                Exp::Abs(Exp::Variable("x".to_string()).to_box()),
+                Comparison::LessOrEqual,
+                Exp::Variable("x".to_string()),
+                "nonlinear".to_string(),
+            ),
+            Constraint::new(
+                Exp::Variable("y".to_string()),
+                Comparison::GreaterOrEqual,
+                Exp::Number(3.0),
+                "affine".to_string(),
+            ),
+        ];
+
+        let all = BoundsAnalyzer::analyze(&domain, &constraints);
+        assert_eq!(
+            all.bounds_of(&Exp::Variable("x".to_string())),
+            Bounds::new(0.0, f64::INFINITY)
+        );
+
+        let affine = BoundsAnalyzer::analyze_affine(&domain, &constraints);
+        assert_eq!(
+            affine.bounds_of(&Exp::Variable("x".to_string())),
+            Bounds::UNBOUNDED
+        );
+        assert_eq!(
+            affine.bounds_of(&Exp::Variable("y".to_string())),
+            Bounds::new(3.0, f64::INFINITY)
+        );
+    }
+
+    fn linear_model_with(entries: &[(&str, VariableType)]) -> LinearModel {
+        let mut model = LinearModel::new();
+        for (name, variable_type) in entries {
+            model.add_variable(name, *variable_type);
+        }
+        model
+    }
+
+    #[test]
+    fn linear_rows_tighten_each_variable() {
+        // y >= 1 gives x <= 9 through the first row, then x >= 3 and y <= 7
+        // through the second. Each row is read on its own, so the tighter
+        // x <= 6 that needs both rows at once is not found.
+        let mut model = linear_model_with(&[
+            ("x", VariableType::Real(f64::NEG_INFINITY, f64::INFINITY)),
+            ("y", VariableType::Real(f64::NEG_INFINITY, f64::INFINITY)),
+        ]);
+        model.add_constraint(vec![1.0, 1.0], Comparison::LessOrEqual, 10.0);
+        model.add_constraint(vec![1.0, -1.0], Comparison::Equal, 2.0);
+        model.add_constraint(vec![0.0, 1.0], Comparison::GreaterOrEqual, 1.0);
+
+        let analyzer = BoundsAnalyzer::analyze_linear_model(&model);
+        assert!(!analyzer.detected_infeasible());
+        assert_eq!(
+            analyzer.bounds_of(&Exp::Variable("x".to_string())),
+            Bounds::new(3.0, 9.0)
+        );
+        assert_eq!(
+            analyzer.bounds_of(&Exp::Variable("y".to_string())),
+            Bounds::new(1.0, 7.0)
+        );
+    }
+
+    #[test]
+    fn linear_rows_report_contradictions() {
+        let mut model =
+            linear_model_with(&[("x", VariableType::Real(f64::NEG_INFINITY, f64::INFINITY))]);
+        model.add_constraint(vec![1.0], Comparison::LessOrEqual, 0.0);
+        model.add_constraint(vec![1.0], Comparison::GreaterOrEqual, 1.0);
+        assert!(BoundsAnalyzer::analyze_linear_model(&model).detected_infeasible());
+    }
+
+    #[test]
+    fn the_step_budget_reaches_the_last_row_of_a_large_model() {
+        // the only row bounding y comes after more rows than the default
+        // budget allows visits
+        let mut model = linear_model_with(&[
+            ("x", VariableType::Real(0.0, 1.0)),
+            ("y", VariableType::Real(0.0, f64::INFINITY)),
+        ]);
+        for _ in 0..(super::DEFAULT_MAX_STEPS + 10) {
+            model.add_constraint(vec![1.0, 0.0], Comparison::LessOrEqual, 1.0);
+        }
+        model.add_constraint(vec![0.0, 1.0], Comparison::LessOrEqual, 5.0);
+
+        let analyzer = BoundsAnalyzer::analyze_linear_model(&model);
+        assert!(!analyzer.reached_iteration_limit);
+        assert_eq!(
+            analyzer.bounds_of(&Exp::Variable("y".to_string())),
+            Bounds::new(0.0, 5.0)
         );
     }
 

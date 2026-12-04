@@ -1035,4 +1035,276 @@ x_3 as Real
             debug
         );
     }
+
+    /// Parses, type checks and compiles a model, returning the number of
+    /// parsed constraints and special ordered sets.
+    fn sos_statement_counts(input: &str) -> (usize, usize) {
+        let parser = RoocParser::new(input.to_string());
+        let parsed = parser.parse().expect("failed to parse");
+        parser
+            .type_check(&vec![], &IndexMap::new())
+            .expect("failed to type check");
+        parser
+            .parse_and_transform(vec![], &IndexMap::new())
+            .expect("failed to transform");
+        (parsed.constraints().len(), parsed.sos_constraints().len())
+    }
+
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+    fn test_sos_forms_parse() {
+        let input = "
+        min x + y + z
+        s.t.
+            sos1 { x, y, z }
+            pick: sos1 { a_i, b_i } for i in 0..n
+            sos2 { 0 * l_1, 2.5 * l_2, 4 * l_3 }
+            sos2(i in 0..len(t)) { t[i] * l_i }
+            x + y >= 1
+        where
+            let n = 2
+            let t = [0, 1, 2, 3]
+        define
+            x, y, z as Real
+            a_i, b_i as Boolean for i in 0..n
+            l_i as NonNegativeReal for i in 0..len(t)
+        ";
+        assert_eq!(sos_statement_counts(input), (1, 4));
+    }
+
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+    fn test_sos_forms_span_lines() {
+        let input = "
+        min x
+        s.t.
+            sos1 {
+                x,
+                y
+            }
+            sos2(
+                i in 0..3
+            ) {
+                l_i
+            }
+            for k in 0..1
+        define
+            x, y as Real
+            l_i as Real for i in 0..3
+        ";
+        assert_eq!(sos_statement_counts(input), (0, 2));
+    }
+
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+    fn test_sos_keywords_stay_identifiers() {
+        //sos1 and sos2 are not reserved: as variables, as a constraint name
+        //and as a bare assertion they keep parsing as constraints
+        let input = "
+        min sos1 + sos2
+        s.t.
+            sos1 <= 5
+            sos2 >= sos1
+            sos1: x + y <= 3
+            sos2: sos1 { x, y }
+            flag
+            sos3 or flag
+        define
+            sos1, sos2, x, y as Real
+            flag, sos3 as Boolean
+        ";
+        assert_eq!(sos_statement_counts(input), (5, 1));
+        let assertion = "
+        solve
+        s.t.
+            sos1
+            sos2 or sos1
+        define
+            sos1, sos2 as Boolean
+        ";
+        assert_eq!(sos_statement_counts(assertion), (2, 0));
+    }
+
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+    fn test_sos_prefixed_identifiers_are_variables() {
+        let parsed = RoocParser::new(
+            "min 0\ns.t.\n    sos1_x + sos1x >= 1\n    sos2_y <= sos12\n    sos1_{1} = 0"
+                .to_string(),
+        )
+        .parse()
+        .expect("failed to parse");
+        assert_eq!(parsed.constraints().len(), 3);
+        assert!(parsed.sos_constraints().is_empty());
+        let input = "
+        min sos1x + sos1_0 + sos12
+        s.t.
+            sos1_1 + sos1x >= 1
+            sos2_0 <= sos12
+        define
+            sos1_i, sos2_i as Real for i in 0..2
+            sos1x, sos12 as Real
+        ";
+        assert_eq!(sos_statement_counts(input), (2, 0));
+    }
+
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+    fn test_bare_sos_assertion_before_a_parenthesis() {
+        //the set form needs its bracket on the keyword line, so this is the
+        //assertion of sos1 followed by a second constraint
+        let input = "
+        solve
+        s.t.
+            sos1
+            (a or b)
+        define
+            sos1, a, b as Boolean
+        ";
+        assert_eq!(sos_statement_counts(input), (2, 0));
+        let named = "
+        solve
+        s.t.
+            sos2: sos1
+            (a or b)
+        define
+            sos1, a, b as Boolean
+        ";
+        assert_eq!(sos_statement_counts(named), (2, 0));
+    }
+
+    /// Compiles a model that is expected to fail and returns the error.
+    fn sos_transform_error(constraints: &str) -> String {
+        let input = format!(
+            "min 0\ns.t.\n    {}\nwhere\n    let t = [1, 2, 1]\ndefine\n    x, y, z as Real\n    l_i as Real for i in 0..3",
+            constraints
+        );
+        RoocParser::new(input.clone())
+            .parse_and_transform(vec![], &IndexMap::new())
+            .expect_err(&format!("expected an error for: {}", constraints))
+    }
+
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+    fn test_sos_member_errors() {
+        let shape = "must be a variable or a constant times a variable";
+        for (constraints, message) in [
+            ("sos1 { x, 5 }", shape),
+            ("sos1 { x + y, z }", shape),
+            ("sos1 { x * y, z }", shape),
+            ("sos1 { x / 2, z }", shape),
+            ("sos1 { -x, z }", shape),
+            ("sos1 { abs { x }, z }", shape),
+            ("sos1 { x, y, x }", "\"x\" appears more than once"),
+            ("sos1 { l_1, l_{0 + 1} }", "\"l_1\" appears more than once"),
+            (
+                "sos2 { x, 2 * y, z }",
+                "must either all have a weight or none, \"y\" has one but \"x\" does not",
+            ),
+            (
+                "sos2 { (1 / 0) * x, 2 * y }",
+                "weight of \"x\" in a special ordered set must be a finite number",
+            ),
+            (
+                "sos2 { 1 * x, 2 * y, 1 * z }",
+                "weights of a sos2 set must be distinct, \"x\" and \"z\" both have weight 1",
+            ),
+            (
+                "sos2(i in 0..3) { t[i] * l_i }",
+                "\"l_0\" and \"l_2\" both have weight 1",
+            ),
+        ] {
+            let error = sos_transform_error(constraints);
+            assert!(
+                error.contains(message),
+                "{}: expected \"{}\", got:\n{}",
+                constraints,
+                message,
+                error
+            );
+        }
+        //a repeated weight is fine in a type 1 set
+        let input = "min 0\ns.t.\n    sos1 { 1 * x, 1 * y }\ndefine\n    x, y as Real";
+        RoocParser::new(input.to_string())
+            .parse_and_transform(vec![], &IndexMap::new())
+            .expect("repeated weights are allowed in a sos1 set");
+    }
+
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+    fn test_sos_errors_point_at_the_member() {
+        for (input, member, set) in [
+            (
+                "min 0\ns.t.\n    sos1 { x, y, 5 }\ndefine\n    x, y as Real",
+                "5",
+                "sos1 { x, y, 5 }",
+            ),
+            (
+                "min 0\ns.t.\n    sos1 { x, y, x }\ndefine\n    x, y as Real",
+                "x",
+                "sos1 { x, y, x }",
+            ),
+            (
+                "min 0\ns.t.\n    s_k: sos2 { 2 * x, y * 2 } for k in 0..1\ndefine\n    x, y as Real",
+                "*",
+                "s_k: sos2 { 2 * x, y * 2 } for k in 0..1",
+            ),
+        ] {
+            let parsed = RoocParser::new(input.to_string()).parse().unwrap();
+            let error = parsed
+                .transform(vec![], &IndexMap::new())
+                .expect_err("the set must be rejected");
+            let spans = error
+                .trace()
+                .into_iter()
+                .map(|(span, _)| span.span_text(input).unwrap().to_string())
+                .collect::<Vec<_>>();
+            //the error originates at the member and is traced back to the set
+            assert_eq!(
+                spans.first().map(String::as_str),
+                Some(member),
+                "{:?}",
+                spans
+            );
+            assert_eq!(spans.last().map(String::as_str), Some(set), "{:?}", spans);
+        }
+        //the repeated member is the one reported
+        let input = "min 0\ns.t.\n    sos1 { x, y, x }\ndefine\n    x, y as Real";
+        let error = RoocParser::new(input.to_string())
+            .parse()
+            .unwrap()
+            .transform(vec![], &IndexMap::new())
+            .unwrap_err();
+        let origin = error.origin_span().unwrap();
+        assert_eq!(origin.start as usize, input.find("y, x").unwrap() + 3);
+    }
+
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+    fn test_sos_members_must_be_numeric() {
+        let input = "
+        min 0
+        s.t.
+            sos1 { x, \"a\" }
+        define
+            x as Real
+        ";
+        let error = RoocParser::new(input.to_string())
+            .type_check(&vec![], &IndexMap::new())
+            .expect_err("a string member must be rejected");
+        assert!(error.contains("String"), "got: {}", error);
+        let input = "
+        min 0
+        s.t.
+            sos2(i in 0..3) { y_i } for k in 0..2
+        define
+            x as Real
+        ";
+        assert!(
+            RoocParser::new(input.to_string())
+                .type_check(&vec![], &IndexMap::new())
+                .is_err(),
+            "an undeclared member must be rejected"
+        );
+    }
 }

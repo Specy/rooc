@@ -19,7 +19,8 @@ use {
     crate::pipe::pipe_definitions::{PipeDataType, PipeError, Pipeable, PipeableData},
     crate::pipe::pipe_executors::{
         AutoSolverPipe, CompilerPipe, LinearModelPipe, MILPSolverPipe, ModelPipe, Pipes,
-        PreModelPipe, RealSolver, StandardLinearModelPipe, StepByStepSimplexPipe, TableauPipe,
+        PreModelPipe, RealSolver, SosLoweringPipe, StandardLinearModelPipe, StepByStepSimplexPipe,
+        TableauPipe,
     },
     crate::solvers::{OptimalTableau, OptimalTableauWithSteps, Tableau},
     crate::transformers::StandardLinearModel,
@@ -113,6 +114,7 @@ impl WasmPipeRunner {
             Pipes::StepByStepSimplexPipe => Box::new(StepByStepSimplexPipe::new()),
             Pipes::MILPSolverPipe => Box::new(MILPSolverPipe::new()),
             Pipes::AutoSolverPipe => Box::new(AutoSolverPipe::new()),
+            Pipes::SosLoweringPipe => Box::new(SosLoweringPipe::new()),
         };
         self.pipes.push(step);
     }

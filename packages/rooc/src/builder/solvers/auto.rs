@@ -15,4 +15,8 @@ impl Solver for Auto {
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         auto_solver(model)
     }
+
+    fn supports_sos(&self) -> bool {
+        true
+    }
 }

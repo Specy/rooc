@@ -8,6 +8,8 @@ import {
     any,
     max,
     min,
+    sos1,
+    sos2,
     sum,
 } from "../src/index";
 
@@ -165,6 +167,52 @@ describe("ModelBuilder solving", () => {
             compoundNames.int(2, 2),
         );
         expect(compoundNames.solve().valueOf(compound)).toBe(2);
+    });
+
+    it("solves models whose optimum depends on special ordered sets", () => {
+        // the piecewise-linear function through (0, 0), (1, 2), (2, 1) at
+        // x = 1.5: mixing the first and last point would give 0.75
+        const piecewise = new ModelBuilder();
+        const l = piecewise.var("l", piecewise.nonNegative(0, 1).array(3));
+        const solution = piecewise
+            .minimize(l[1].mul(2).add(l[2]))
+            .with(sum(l).eq(1))
+            .with(l[1].add(l[2].mul(2)).eq(1.5).named("at"))
+            .with(sos2([[l[0], 0], [l[1], 1], [l[2], 2]]).named("pw"))
+            .solve();
+
+        expect(solution.value()).toBeCloseTo(1.5, 6);
+        expect(solution.valueOf(l[0])).toBeCloseTo(0, 6);
+        expect(solution.valueOf(l[1])).toBeCloseTo(0.5, 6);
+        expect(solution.constraintValue("at")).toBeCloseTo(1.5, 6);
+
+        const pick = new ModelBuilder();
+        const { x, y, z } = pick.vars({
+            x: pick.real(0, 3),
+            y: pick.real(0, 2),
+            z: pick.real(0, 1),
+        });
+        const picked = pick
+            .maximize(sum([x, y, z]))
+            .with(sos1([x, y, z]))
+            .solve({ solver: "microlp" });
+
+        expect(picked.value()).toBeCloseTo(3, 6);
+        expect(picked.valuesOf([x, y, z])).toEqual([3, 0, 0]);
+    });
+
+    it("reports malformed sets at compilation and sets on clarabel as solver errors", () => {
+        const repeated = new ModelBuilder();
+        const { x, y } = repeated.vars({ x: repeated.real(0, 1), y: repeated.real(0, 1) });
+        repeated.maximize(x.add(y)).with(sos1([x, y, x]));
+        expect(getModelBuilderError(() => repeated.solve()).stage).toBe("compilation");
+
+        const continuous = new ModelBuilder();
+        const c = continuous.vars({ a: continuous.real(0, 1), b: continuous.real(0, 1) });
+        continuous.maximize(c.a.add(c.b)).with(sos1([c.a, c.b]));
+        const error = getModelBuilderError(() => continuous.solve({ solver: "clarabel" }));
+        expect(error.stage).toBe("solving");
+        expect(error.message).toContain("special ordered sets");
     });
 
     it("rejects expressions from another model during readback", () => {

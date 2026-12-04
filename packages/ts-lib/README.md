@@ -136,6 +136,83 @@ model
 `sum([])` is `0`, `all([])` is `true`, and `any([])` is `false`. Empty `min`
 and `max` inputs are invalid.
 
+## Special ordered sets
+
+`sos1(...)` allows at most one of its members to be nonzero. `sos2(...)` allows
+at most two, adjacent in the order of the set, which is how piecewise-linear
+functions are modeled. Members are variables, ordered as written, or
+`[variable, weight]` pairs whose weights give the order; a set is either one or
+the other. Every member needs finite bounds, declared or implied by the
+constraints.
+
+The piecewise-linear function through `(0, 0)`, `(1, 2)` and `(2, 1)` at
+`x = 1.5`. Without the set, the first and last point could mix and give 0.75:
+
+```ts
+import { ModelBuilder, sos1, sos2, sum } from "@specy/rooc";
+
+const model = new ModelBuilder();
+const l = model.var("l", model.nonNegative(0, 1).array(3));
+
+const solution = model
+    .minimize(l[1].mul(2).add(l[2]))
+    .with(sum(l).eq(1))
+    .with(l[1].add(l[2].mul(2)).eq(1.5))
+    .with(sos2([[l[0], 0], [l[1], 1], [l[2], 2]]).named("pw"))
+    .solve();
+
+solution.value(); // 1.5
+
+model.with(sos1([l[0], l[2]])); // ordered as written
+```
+
+`toRooc()` writes them as source lines, such as `sos1 { x, y }` and
+`pw: sos2 { 0 * a, 2.5 * b }`. In ROOC source the scoped form
+`sos2(i in 0..len(t)) { t[i] * l_i }` builds one set over a range, and a
+trailing `for` builds one set per iteration. `sos1` and `sos2` stay valid
+variable names.
+
+The default solvers (Auto and Microlp) handle the sets natively, and Clarabel
+rejects them. For a solver that does not know them, such as HiGHS through the
+LP format, rewrite them as binary variables and constraints first, with
+`LinearModel.lowerSos()` or the `Pipes.SosLoweringPipe` pipe step. The added
+binaries are named `$sos_bin_0`, `$sos_bin_1`, ... and come after the original
+variables. `LinearModel.getSosConstraints()` lists the sets of a linear model.
+
+### Hints
+
+`LinearModel.getSosWarnings()` finds sets that a model writes out by hand:
+variables switched off by binaries that a row makes one-hot (a `sos1`), and the
+binary formulation of a piecewise-linear function (a `sos2`). Each warning is
+plain data: a `message` with the `sos1 { ... }` / `sos2 { ... }` that could
+replace the binaries, the member names in `variables`, the `rows` involved
+(`index`, `name`, `span`) and the distinct source `spans`, ready to become
+editor markers. Compile the source with the pipe API and ask the linear model:
+
+```ts
+import { PipeDataType, RoocRunnablePipe } from "@specy/rooc";
+import { Pipes } from "@specy/rooc/runtime";
+
+const runner = new RoocRunnablePipe();
+runner.addPipeByName(Pipes.CompilerPipe);
+runner.addPipeByName(Pipes.PreModelPipe);
+runner.addPipeByName(Pipes.ModelPipe);
+runner.addPipeByName(Pipes.LinearModelPipe);
+const steps = runner.run(source).unwrap();
+const linear = steps[steps.length - 1];
+if (linear.type === PipeDataType.LinearModel) {
+    for (const warning of linear.data.getSosWarnings()) {
+        for (const span of warning.spans) {
+            console.log(span.start_line, span.start_column, warning.message);
+        }
+    }
+}
+```
+
+Source positions are not serialized with a linear model, so they are only there
+on the `LinearModel` step itself: a model returned by a JavaScript pipe step or
+rebuilt from JSON gives warnings with empty `spans` and rows without `span`.
+
 ## Solving and reading values
 
 `solve()` is synchronous. Auto is the default general-purpose solver;

@@ -14,6 +14,21 @@ pub trait Solver {
 
     /// Solves the given linearized model.
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError>;
+
+    /// Whether [`Solver::solve`] takes care of the special ordered sets of the
+    /// model: it enforces them, natively or by lowering them itself, or it
+    /// rejects the model with
+    /// [`SolverError::UnsupportedSpecialOrderedSets`].
+    ///
+    /// When it returns `false`, the default,
+    /// [`ModelBuilder::solve_with`](crate::ModelBuilder::solve_with) lowers
+    /// the sets to binaries and rows with [`lower_sos`](crate::lower_sos)
+    /// before calling the solver, so a solver that ignores the sets cannot
+    /// silently drop them. The solver then sees the binaries added by the
+    /// lowering, named `$sos_*`.
+    fn supports_sos(&self) -> bool {
+        false
+    }
 }
 
 /// The core of every solution: the objective value and per-variable values.

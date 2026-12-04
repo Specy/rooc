@@ -8,6 +8,7 @@ use std::fmt::{Display, Formatter, write};
 
 /// Represents errors that can occur during linear programming problem solving.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SolverError {
     /// Variables in the problem domain have invalid types.
     /// - `expected`: List of valid variable types
@@ -49,6 +50,21 @@ pub enum SolverError {
         got: Comparison,
         expected: Vec<Comparison>,
     },
+
+    /// The model has special ordered sets, which this solver cannot handle.
+    /// - `solver`: The solver or transformation that rejected the model
+    UnsupportedSpecialOrderedSets { solver: String },
+
+    /// A special ordered set of the model is malformed.
+    /// - `set`: The name of the set, or `#n` for the n-th set when it has none
+    /// - `reason`: What is wrong with it
+    InvalidSpecialOrderedSet { set: String, reason: String },
+
+    /// Some members of a special ordered set have no finite bounds, which are
+    /// needed to enforce the set.
+    /// - `set`: The name of the set, or `#n` for the n-th set when it has none
+    /// - `variables`: The members without finite bounds
+    UnboundedSosMember { set: String, variables: Vec<String> },
 }
 
 impl std::fmt::Display for SolverError {
@@ -106,6 +122,25 @@ impl std::fmt::Display for SolverError {
                     f,
                     "Expected optimization type to be one of {:?} but got {:?}",
                     expected, got
+                )
+            }
+            SolverError::UnsupportedSpecialOrderedSets { solver } => {
+                write!(
+                    f,
+                    "{} does not support special ordered sets, remove the sos1 and sos2 constraints or use a solver that supports them",
+                    solver
+                )
+            }
+            SolverError::InvalidSpecialOrderedSet { set, reason } => {
+                write!(f, "The special ordered set {} is invalid: {}", set, reason)
+            }
+            SolverError::UnboundedSosMember { set, variables } => {
+                write!(
+                    f,
+                    "The members of the special ordered set {} need finite bounds, either declared or implied by the constraints, but {} {} unbounded",
+                    set,
+                    variables.join(", "),
+                    if variables.len() == 1 { "is" } else { "are" }
                 )
             }
         }

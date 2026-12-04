@@ -14,4 +14,8 @@ impl Solver for LpSolvers {
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_lp_problem_lp_solvers(model)
     }
+
+    fn supports_sos(&self) -> bool {
+        true
+    }
 }

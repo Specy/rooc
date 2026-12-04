@@ -25,7 +25,25 @@ objective = { (
   )
 }
 solve = @{ ^"solve" }
-constraint_list = { (constraint ~ (nl* ~constraint)*)?}
+constraint_list = { (constraint_item ~ (nl* ~ constraint_item)*)? }
+//a special ordered set is tried first, it only matches when its keyword is
+//followed on the same line by a bracket, so sos1 and sos2 stay valid names
+constraint_item = _{ sos_constraint | constraint }
+sos_constraint = {
+  #sos_name = (constraint_name)? ~
+  #sos_kind = sos_kind ~
+  (
+    "(" ~ nl* ~ #sos_range = iteration_declaration_list ~ nl* ~ ")" ~
+    "{" ~ nl* ~ #sos_template = tagged_exp ~ nl* ~ "}"
+    |
+    //an empty set is accepted so that a compiled set whose scope had no
+    //iterations still prints as valid source
+    "{" ~ nl* ~ (#sos_members = comma_separated_exp ~ nl*)? ~ "}"
+  ) ~
+  #sos_iteration = (nl* ~ for_iteration)?
+}
+//atomic so that the boundary lookahead is not skipped over whitespace
+sos_kind = @{ ("sos1" | "sos2") ~ !(LETTER | NUMBER | "_") }
 // constraint
 constraint = {
   #constraint_name = (constraint_name)? ~

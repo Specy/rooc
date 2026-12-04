@@ -330,6 +330,175 @@ export class Constraint {
     }
 }
 
+/** The type of a special ordered set. */
+export type SosType = "sos1" | "sos2";
+
+/** A variable that can be a member of a special ordered set. */
+export type SosVariable = NumericVar | BoolVar;
+
+/** A member of a special ordered set with an explicit weight. */
+export type WeightedSosMember = readonly [variable: SosVariable, weight: number];
+
+type SosMemberState = {
+    readonly variable: VariableReference;
+    readonly weight?: number;
+};
+
+type SosState = {
+    readonly type: SosType;
+    readonly members: readonly SosMemberState[];
+    readonly owner?: symbol;
+    readonly name?: string;
+};
+
+const sosStates = new WeakMap<SpecialOrderedSet, SosState>();
+
+/** @internal */
+export function sosState(set: SpecialOrderedSet): SosState {
+    const state = sosStates.get(set);
+    if (!state) {
+        throw new ModelBuilderError(
+            "Invalid fluent special ordered set instance",
+            "construction",
+        );
+    }
+    return state;
+}
+
+/**
+ * A special ordered set that can be added to a ModelBuilder with `with()`.
+ * Create one with {@link sos1} or {@link sos2}.
+ */
+export class SpecialOrderedSet {
+    /** @internal */
+    constructor(state: unknown) {
+        sosStates.set(this, state as SosState);
+    }
+
+    /** The type of the set. */
+    get type(): SosType {
+        return sosState(this).type;
+    }
+
+    /** Returns a copy of the set with the given name. */
+    named(name: string): SpecialOrderedSet {
+        return new SpecialOrderedSet({ ...sosState(this), name });
+    }
+}
+
+function sosVariable(value: unknown, type: SosType): VariableReference {
+    if (!(value instanceof NumericVar) && !(value instanceof BoolVar)) {
+        throw new ModelBuilderError(
+            `A member of a ${type} set must be a variable or a [variable, weight] pair`,
+            "construction",
+        );
+    }
+    const node = expressionState(value).node;
+    if (node.type !== "variable") {
+        throw new ModelBuilderError(
+            "Invalid fluent variable instance",
+            "construction",
+        );
+    }
+    return node.variable;
+}
+
+function specialOrderedSet(
+    type: SosType,
+    members: Iterable<SosVariable> | Iterable<WeightedSosMember>,
+): SpecialOrderedSet {
+    const states: SosMemberState[] = [];
+    let weighted: boolean | undefined;
+    let owner: symbol | undefined;
+    for (const member of members as Iterable<SosVariable | WeightedSosMember>) {
+        const isWeighted = Array.isArray(member);
+        if (weighted !== undefined && weighted !== isWeighted) {
+            throw new ModelBuilderError(
+                `The members of a ${type} set must be all variables or all [variable, weight] pairs`,
+                "construction",
+            );
+        }
+        weighted = isWeighted;
+        let state: SosMemberState;
+        if (isWeighted) {
+            const [variable, weight] = member as WeightedSosMember;
+            if (typeof weight !== "number") {
+                throw new ModelBuilderError(
+                    `The weight of a ${type} member must be a number, got ${String(weight)}`,
+                    "construction",
+                );
+            }
+            state = { variable: sosVariable(variable, type), weight: finiteNumber(weight) };
+        } else {
+            state = { variable: sosVariable(member, type) };
+        }
+        owner = combineOwners(owner, state.variable.owner);
+        states.push(state);
+    }
+    return new SpecialOrderedSet({ type, members: states, owner });
+}
+
+/**
+ * A type 1 special ordered set: at most one of its members is nonzero.
+ *
+ * The members are variables, ordered as given, or `[variable, weight]` pairs
+ * whose weights give the order. A set is either all variables or all pairs.
+ *
+ * @example
+ * model.with(sos1([x, y, z]))
+ * model.with(sos1([[x, 3], [y, 1], [z, 2]]).named("pick"))
+ */
+export function sos1(members: Iterable<SosVariable>): SpecialOrderedSet;
+export function sos1(members: Iterable<WeightedSosMember>): SpecialOrderedSet;
+export function sos1(
+    members: Iterable<SosVariable> | Iterable<WeightedSosMember>,
+): SpecialOrderedSet {
+    return specialOrderedSet("sos1", members);
+}
+
+/**
+ * A type 2 special ordered set: at most two of its members are nonzero, and
+ * they are adjacent in the order of the set.
+ *
+ * The members are variables, ordered as given, or `[variable, weight]` pairs
+ * whose weights give the order. A set is either all variables or all pairs,
+ * and the weights of a type 2 set must be distinct.
+ *
+ * @example
+ * // the points of a piecewise-linear function at x = 0, 2.5 and 4
+ * model.with(sos2([[l[0], 0], [l[1], 2.5], [l[2], 4]]).named("pw"))
+ */
+export function sos2(members: Iterable<SosVariable>): SpecialOrderedSet;
+export function sos2(members: Iterable<WeightedSosMember>): SpecialOrderedSet;
+export function sos2(
+    members: Iterable<SosVariable> | Iterable<WeightedSosMember>,
+): SpecialOrderedSet {
+    return specialOrderedSet("sos2", members);
+}
+
+/** @internal */
+export function sosOwner(set: SpecialOrderedSet): symbol | undefined {
+    return sosState(set).owner;
+}
+
+/** @internal */
+export function serializeSos(set: SpecialOrderedSet): string {
+    const state = sosState(set);
+    const members = state.members.map((member) =>
+        member.weight === undefined
+            ? member.variable.sourceName
+            : `${formatRoocNumber(member.weight)} * ${member.variable.sourceName}`
+    );
+    return members.length === 0
+        ? `${state.type} {}`
+        : `${state.type} { ${members.join(", ")} }`;
+}
+
+/** @internal */
+export function sosVariableIds(set: SpecialOrderedSet): ReadonlySet<number> {
+    return new Set(sosState(set).members.map((member) => member.variable.id));
+}
+
 export function abs(expr: NumericInput): NumericExpression {
     const expression = numericInput(expr);
     const state = expressionState(expression);

@@ -57,6 +57,10 @@ impl Solver for Highs {
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_lp_problem_highs(model)
     }
+
+    fn supports_sos(&self) -> bool {
+        true
+    }
 }
 
 impl Solver for HighsOptions {
@@ -64,5 +68,9 @@ impl Solver for HighsOptions {
 
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_lp_problem_highs_with_options(model, &self.options)
+    }
+
+    fn supports_sos(&self) -> bool {
+        true
     }
 }

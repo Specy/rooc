@@ -3,7 +3,7 @@ use crate::pipe::pipe_definitions::{PipeError, Pipeable, PipeableData};
 #[allow(unused_imports)]
 use crate::prelude::*;
 use crate::solvers::solve_real_lp_problem_clarabel;
-use crate::transformers::Linearizer;
+use crate::transformers::{Linearizer, lower_sos};
 use crate::{RoocParser, auto_solver, solve_milp_lp_problem};
 
 #[cfg(target_arch = "wasm32")]
@@ -20,6 +20,7 @@ pub enum Pipes {
     StepByStepSimplexPipe,
     MILPSolverPipe,
     AutoSolverPipe,
+    SosLoweringPipe,
 }
 
 //-------------------- Source Compiler --------------------
@@ -133,6 +134,31 @@ impl Pipeable for LinearModelPipe {
         match linearizer {
             Ok(linear) => Ok(PipeableData::LinearModel(linear)),
             Err(e) => Err(PipeError::LinearizationError(e)),
+        }
+    }
+}
+//-------------------- Special ordered set lowering --------------------
+/// Pipe that rewrites the special ordered sets of a linear model as binaries
+/// and rows, for solvers that do not support them, see
+/// [`lower_sos`](crate::lower_sos). A model without sets is passed on as it is.
+pub struct SosLoweringPipe {}
+impl Default for SosLoweringPipe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SosLoweringPipe {
+    pub fn new() -> SosLoweringPipe {
+        SosLoweringPipe {}
+    }
+}
+impl Pipeable for SosLoweringPipe {
+    fn pipe(&self, data: &mut PipeableData, _: &PipeContext) -> Result<PipeableData, PipeError> {
+        let linear_model = data.as_linear_model()?;
+        match lower_sos(linear_model) {
+            Ok(lowered) => Ok(PipeableData::LinearModel(lowered.into_owned())),
+            Err(e) => Err(PipeError::SolverError(e)),
         }
     }
 }
