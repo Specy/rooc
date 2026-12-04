@@ -1685,6 +1685,7 @@ fn extract_coeffs(exp: &IndexMap<String, f64>, vars: &IndexMap<String, usize>) -
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum LinearizationError {
     NonLinearExpression(Box<Exp>),
     DivisionByZero(Box<Exp>),

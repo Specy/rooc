@@ -5,6 +5,7 @@ use crate::solvers::{
     SolverError, TerminationReason, find_invalid_variables,
 };
 use crate::transformers::LinearModel;
+use crate::transformers::sos::reject_sos;
 use microlp::{
     OptimizationDirection, Problem, SolutionStatus as MicrolpSolutionStatus,
     SolveOutcome as MicrolpSolveOutcome, TerminationReason as MicrolpTermination,
@@ -45,6 +46,7 @@ pub fn solve_real_lp_problem_slow_simplex(
     lp: &LinearModel,
     limit: i64,
 ) -> Result<SolveOutcome<LpSolution<f64>>, SolverError> {
+    reject_sos(lp, "The simplex solver")?;
     let standard = lp.clone().into_standard_form()?;
     let mut canonical_form = standard
         .into_tableau()
@@ -99,6 +101,7 @@ pub fn solve_real_lp_problem_slow_simplex(
 pub fn solve_real_lp_problem_micro_lp(
     lp: &LinearModel,
 ) -> Result<SolveOutcome<LpSolution<f64>>, SolverError> {
+    reject_sos(lp, "The real LP solver (microlp)")?;
     let domain = lp.domain();
     let invalid_variables = find_invalid_variables(domain, |var| {
         matches!(

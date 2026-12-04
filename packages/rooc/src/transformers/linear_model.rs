@@ -8,7 +8,7 @@ use crate::solvers::SolverError;
 use crate::transformers::standard_linear_model::{StandardLinearModel, format_var};
 use crate::utils::InputSpan;
 use crate::{
-    math::{Comparison, OptimizationType},
+    math::{Comparison, OptimizationType, SosKind},
     transformers::standardizer::to_standard_form,
 };
 use indexmap::IndexMap;
@@ -321,6 +321,191 @@ impl Display for LinearConstraint {
     }
 }
 
+/// A special ordered set over variables of a [`LinearModel`].
+///
+/// In a type 1 set ([`SosKind::Sos1`]) at most one member may be nonzero. In
+/// a type 2 set ([`SosKind::Sos2`]) at most two members may be nonzero, and
+/// they must be adjacent in the order given by the weights.
+///
+/// Every member is a variable, stored as its index in
+/// [`LinearModel::variables`], with a weight: `weights[k]` is the weight of
+/// the variable at `indices[k]`. The weights only order the members, their
+/// values have no other meaning.
+///
+/// Members are kept in the order they were given: they are neither sorted nor
+/// deduplicated, so a malformed set is reported by
+/// [`validate_sos`](crate::validate_sos) instead of being silently repaired.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "SosConstraintData")]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct LinearSosConstraint {
+    name: String,
+    kind: SosKind,
+    /// The indexes of the member variables, in the order they were given
+    indices: Vec<usize>,
+    /// The weights, `weights[k]` belongs to the variable `indices[k]`
+    weights: Vec<f64>,
+}
+
+/// A [`LinearSosConstraint`] as it is deserialized, the members may come from
+/// JavaScript so they are checked before being used.
+#[derive(Deserialize)]
+struct SosConstraintData {
+    name: String,
+    kind: SosKind,
+    indices: Vec<usize>,
+    weights: Vec<f64>,
+}
+
+impl TryFrom<SosConstraintData> for LinearSosConstraint {
+    type Error = String;
+    fn try_from(data: SosConstraintData) -> Result<Self, Self::Error> {
+        if data.indices.len() != data.weights.len() {
+            return Err(format!(
+                "Special ordered set \"{}\" has {} indices but {} weights",
+                data.name,
+                data.indices.len(),
+                data.weights.len()
+            ));
+        }
+        if let Some(weight) = data.weights.iter().find(|weight| !weight.is_finite()) {
+            return Err(format!(
+                "Special ordered set \"{}\" has the weight {}, weights must be finite",
+                data.name, weight
+            ));
+        }
+        let members = data.indices.into_iter().zip(data.weights);
+        Ok(LinearSosConstraint::new(data.kind, members).with_name(&data.name))
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen(typescript_custom_section))]
+#[allow(non_upper_case_globals)]
+#[cfg(target_arch = "wasm32")]
+const ILinearSosConstraint: &'static str = r#"
+
+/**
+ * A special ordered set: indices[k] is the position of a member variable in
+ * model.variables of the SerializedLinearModel the set belongs to, and
+ * weights[k] is its weight. The weights order the members.
+ */
+export type SerializedLinearSosConstraint = {
+    name: string
+    kind: SerializedSosKind
+    indices: number[]
+    weights: number[]
+}
+
+export type SerializedSosKind = {
+    type: "Sos1" | "Sos2"
+}
+"#;
+
+impl LinearSosConstraint {
+    /// Creates a new, unnamed special ordered set from its members, given as
+    /// `(variable index, weight)` pairs. The members are kept in the order
+    /// they are given.
+    ///
+    /// # Example
+    /// ```rust
+    /// use rooc::{LinearSosConstraint, SosKind};
+    ///
+    /// // at most one of the variables 0, 2 and 3 is nonzero
+    /// let set = LinearSosConstraint::new(SosKind::Sos1, [(2, 2.0), (0, 1.0), (3, 3.0)]);
+    /// assert_eq!(set.indices(), &[2, 0, 3]);
+    /// assert_eq!(set.ordered_members(), vec![(0, 1.0), (2, 2.0), (3, 3.0)]);
+    /// ```
+    pub fn new(kind: SosKind, members: impl IntoIterator<Item = (usize, f64)>) -> Self {
+        let (indices, weights) = members.into_iter().unzip();
+        LinearSosConstraint {
+            name: String::new(),
+            kind,
+            indices,
+            weights,
+        }
+    }
+
+    /// Sets the name of the set.
+    pub fn with_name(mut self, name: &str) -> Self {
+        self.name = name.to_string();
+        self
+    }
+
+    /// Returns the name of the set, empty when it has none.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the type of the set.
+    pub fn kind(&self) -> SosKind {
+        self.kind
+    }
+
+    /// Returns the indexes of the member variables, in the order they were
+    /// given. An index is the position of the variable in
+    /// [`LinearModel::variables`].
+    pub fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+
+    /// Returns the weights, `weights()[k]` is the weight of the variable at
+    /// `indices()[k]`.
+    pub fn weights(&self) -> &[f64] {
+        &self.weights
+    }
+
+    /// Returns the members as `(variable index, weight)` pairs, in the order
+    /// they were given.
+    pub fn members(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.indices
+            .iter()
+            .copied()
+            .zip(self.weights.iter().copied())
+    }
+
+    /// Returns the members as `(variable index, weight)` pairs, by increasing
+    /// weight. Members with the same weight keep the order they were given.
+    pub fn ordered_members(&self) -> Vec<(usize, f64)> {
+        let mut members = self.members().collect::<Vec<_>>();
+        members.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+        members
+    }
+
+    /// Returns the number of members.
+    pub fn len(&self) -> usize {
+        self.indices.len()
+    }
+
+    /// Returns true when the set has no members.
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+
+    /// Returns true when the set restricts its members: a type 1 set needs
+    /// at least two members and a type 2 set at least three, see
+    /// [`SosKind::min_members`].
+    pub fn constrains_anything(&self) -> bool {
+        self.len() >= self.kind.min_members()
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+#[cfg(target_arch = "wasm32")]
+impl LinearSosConstraint {
+    pub fn wasm_get_name(&self) -> String {
+        self.name.clone()
+    }
+    pub fn wasm_get_kind(&self) -> SosKind {
+        self.kind
+    }
+    pub fn wasm_get_indices(&self) -> Vec<usize> {
+        self.indices.clone()
+    }
+    pub fn wasm_get_weights(&self) -> Vec<f64> {
+        self.weights.clone()
+    }
+}
+
 /// Represents a complete linear programming model including variables, constraints, and objective function.
 ///
 /// # Example
@@ -348,6 +533,9 @@ pub struct LinearModel {
     optimization_type: OptimizationType,
     objective: Vec<f64>,
     constraints: Vec<LinearConstraint>,
+    /// Absent in models serialized before special ordered sets existed
+    #[serde(default)]
+    sos_constraints: Vec<LinearSosConstraint>,
 }
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen(typescript_custom_section))]
 #[allow(non_upper_case_globals)]
@@ -361,6 +549,7 @@ export type SerializedLinearModel = {
     optimization_type: SerializedOptimizationType
     objective: number[]
     constraints: SerializedLinearConstraint[]
+    sos_constraints?: SerializedLinearSosConstraint[]
 }
 
 export type SerializedOptimizationType = {
@@ -377,6 +566,7 @@ impl Default for LinearModel {
             optimization_type: OptimizationType::Min,
             objective: vec![],
             constraints: vec![],
+            sos_constraints: vec![],
         }
     }
 }
@@ -398,6 +588,9 @@ impl LinearModel {
     /// * `constraints` - Vector of linear constraints
     /// * `variables` - Vector of variable names
     /// * `domain` - Map of variable domains
+    ///
+    /// The model has no special ordered sets, add them with
+    /// [`Self::set_sos_constraints`] or [`Self::add_sos_constraint`].
     pub fn new_from_parts(
         objective: Vec<f64>,
         optimization_type: OptimizationType,
@@ -413,6 +606,7 @@ impl LinearModel {
             variables,
             objective_offset,
             domain,
+            sos_constraints: vec![],
         }
     }
 
@@ -426,6 +620,11 @@ impl LinearModel {
     /// # Returns
     /// A tuple containing (objective coefficients, optimization type, objective offset,
     /// constraints, variables, domain)
+    ///
+    /// The special ordered sets are not part of the tuple and are dropped:
+    /// callers must handle [`Self::sos_constraints`] first, either by taking
+    /// them with [`Self::take_sos_constraints`] or by rejecting a model that
+    /// has any.
     #[allow(clippy::type_complexity)]
     pub fn into_parts(
         self,
@@ -461,6 +660,59 @@ impl LinearModel {
         //constraints only store their nonzero coefficients, so only the
         //objective has to grow
         self.objective.resize(self.variables.len(), 0.0);
+    }
+
+    /// Adds a type 1 special ordered set: at most one of its members may be
+    /// nonzero. The members are `(variable index, weight)` pairs, see
+    /// [`LinearSosConstraint::new`].
+    ///
+    /// # Example
+    /// ```rust
+    /// use rooc::{LinearModel, VariableType};
+    ///
+    /// let mut model = LinearModel::new();
+    /// model.add_variable("x", VariableType::NonNegativeReal(0.0, 4.0));
+    /// model.add_variable("y", VariableType::NonNegativeReal(0.0, 4.0));
+    /// model.add_sos1([(0, 1.0), (1, 2.0)]);
+    /// assert!(model.has_sos());
+    /// ```
+    pub fn add_sos1(&mut self, members: impl IntoIterator<Item = (usize, f64)>) {
+        self.add_named_sos(SosKind::Sos1, members, "");
+    }
+
+    /// Adds a type 2 special ordered set: at most two of its members may be
+    /// nonzero, and they must be adjacent in the order of the weights. The
+    /// members are `(variable index, weight)` pairs, see
+    /// [`LinearSosConstraint::new`].
+    pub fn add_sos2(&mut self, members: impl IntoIterator<Item = (usize, f64)>) {
+        self.add_named_sos(SosKind::Sos2, members, "");
+    }
+
+    /// Adds a named special ordered set of the given type, see
+    /// [`Self::add_sos1`] and [`Self::add_sos2`].
+    pub fn add_named_sos(
+        &mut self,
+        kind: SosKind,
+        members: impl IntoIterator<Item = (usize, f64)>,
+        name: &str,
+    ) {
+        self.add_sos_constraint(LinearSosConstraint::new(kind, members).with_name(name));
+    }
+
+    /// Adds a special ordered set. It is not validated here, solvers check it
+    /// with [`validate_sos`](crate::validate_sos) before using it.
+    pub fn add_sos_constraint(&mut self, set: LinearSosConstraint) {
+        self.sos_constraints.push(set);
+    }
+
+    /// Replaces the special ordered sets of the model.
+    pub fn set_sos_constraints(&mut self, sets: Vec<LinearSosConstraint>) {
+        self.sos_constraints = sets;
+    }
+
+    /// Removes the special ordered sets from the model and returns them.
+    pub fn take_sos_constraints(&mut self) -> Vec<LinearSosConstraint> {
+        std::mem::take(&mut self.sos_constraints)
     }
 
     /// Adds a new constraint to the model.
@@ -561,6 +813,17 @@ impl LinearModel {
     /// Returns a reference to the model's constraints.
     pub fn constraints(&self) -> &Vec<LinearConstraint> {
         &self.constraints
+    }
+
+    /// Returns a reference to the model's special ordered sets.
+    pub fn sos_constraints(&self) -> &Vec<LinearSosConstraint> {
+        &self.sos_constraints
+    }
+
+    /// Returns true when the model has at least one special ordered set,
+    /// including sets too small to constrain anything.
+    pub fn has_sos(&self) -> bool {
+        !self.sos_constraints.is_empty()
     }
 
     /// Returns a reference to the variable names.
@@ -711,8 +974,73 @@ impl LinearModel {
             out.push_str("General\n");
             out.push_str(&format!(" {}\n", generals.join(" ")));
         }
+        if !self.sos_constraints.is_empty() {
+            out.push_str("SOS\n");
+            for (i, set) in self.sos_constraints.iter().enumerate() {
+                let name = if set.name().is_empty() {
+                    format!("s{}", i + 1)
+                } else {
+                    set.name().to_string()
+                };
+                let kind = match set.kind() {
+                    SosKind::Sos1 => "S1",
+                    SosKind::Sos2 => "S2",
+                };
+                let members = set
+                    .members()
+                    .map(|(index, weight)| {
+                        format!("{}:{}", variable_name(vars, index), lp_num(weight))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                out.push_str(&format!(" {}: {}:: {}\n", name, kind, members));
+            }
+        }
         out.push_str("End\n");
         out
+    }
+}
+
+/// Returns the name of the variable at `index`, or a placeholder when the
+/// index is out of range: a set is only validated when it is solved, and
+/// printing a model must not panic.
+fn variable_name(vars: &[String], index: usize) -> String {
+    match vars.get(index) {
+        Some(name) => name.clone(),
+        None => format!("<variable {}>", index),
+    }
+}
+
+/// Formats a special ordered set in ROOC source syntax, `name: sos1 { x, y }`.
+/// The weights are omitted when they are 1, 2, ..., n in member order, which
+/// is what the front end assigns to a set written without them.
+fn format_sos(set: &LinearSosConstraint, vars: &[String]) -> String {
+    let implicit_weights = set
+        .weights()
+        .iter()
+        .enumerate()
+        .all(|(position, weight)| *weight == (position + 1) as f64);
+    let members = set
+        .members()
+        .map(|(index, weight)| {
+            let name = variable_name(vars, index);
+            if implicit_weights {
+                name
+            } else {
+                format!("{} * {}", weight, name)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let name = if set.name().is_empty() {
+        String::new()
+    } else {
+        format!("{}: ", set.name())
+    };
+    if members.is_empty() {
+        format!("{name}{} {{ }}", set.kind())
+    } else {
+        format!("{name}{} {{ {} }}", set.kind(), members)
     }
 }
 
@@ -793,7 +1121,11 @@ impl Display for LinearModel {
             format!("    {name}{} {} {}", lhs, c.constraint_type, rhs)
         });
 
-        let constraints = constraints.collect::<Vec<String>>().join("\n");
+        let sets = self
+            .sos_constraints
+            .iter()
+            .map(|set| format!("    {}", format_sos(set, &self.variables)));
+        let constraints = constraints.chain(sets).collect::<Vec<String>>().join("\n");
         let mut is_first = true;
         let objective = self
             .objective
@@ -854,6 +1186,9 @@ impl LinearModel {
     pub fn wasm_get_constraints(&self) -> Vec<LinearConstraint> {
         self.constraints.clone()
     }
+    pub fn wasm_get_sos_constraints(&self) -> Vec<LinearSosConstraint> {
+        self.sos_constraints.clone()
+    }
     pub fn wasm_get_variables(&self) -> Vec<String> {
         self.variables.clone()
     }
@@ -883,8 +1218,8 @@ pub fn make_constraints_map_from_assignment(
 
 #[cfg(test)]
 mod tests {
-    use super::LinearConstraint;
-    use crate::math::Comparison;
+    use super::{LinearConstraint, LinearModel, LinearSosConstraint, SosConstraintData};
+    use crate::math::{Comparison, OptimizationType, SosKind, VariableType};
     use serde_json::json;
 
     #[test]
@@ -953,5 +1288,203 @@ mod tests {
             "constraint_type": { "type": "Equal" }
         }));
         assert!(mismatched.is_err());
+    }
+
+    fn model_with_sets() -> LinearModel {
+        let mut model = LinearModel::new();
+        model.add_variable("x", VariableType::NonNegativeReal(0.0, 4.0));
+        model.add_variable("y", VariableType::NonNegativeReal(0.0, 4.0));
+        model.add_variable("z", VariableType::NonNegativeReal(0.0, 4.0));
+        model.set_objective(vec![1.0, 1.0, 1.0], OptimizationType::Max);
+        model.add_constraint(vec![1.0, 1.0, 1.0], Comparison::LessOrEqual, 5.0);
+        model.add_named_sos(SosKind::Sos1, [(0, 1.0), (1, 2.0), (2, 3.0)], "pick");
+        model.add_sos2([(2, 0.0), (0, 2.5), (1, -1.0)]);
+        model
+    }
+
+    #[test]
+    fn sets_keep_their_members_in_the_given_order() {
+        let set = LinearSosConstraint::new(SosKind::Sos2, [(3, 2.0), (1, 0.5), (3, 2.0), (0, 0.5)])
+            .with_name("s");
+        assert_eq!(set.name(), "s");
+        assert_eq!(set.kind(), SosKind::Sos2);
+        assert_eq!(set.indices(), &[3, 1, 3, 0]);
+        assert_eq!(set.weights(), &[2.0, 0.5, 2.0, 0.5]);
+        assert_eq!(
+            set.members().collect::<Vec<_>>(),
+            vec![(3, 2.0), (1, 0.5), (3, 2.0), (0, 0.5)]
+        );
+        // the sort is stable: equal weights keep the given order
+        assert_eq!(
+            set.ordered_members(),
+            vec![(1, 0.5), (0, 0.5), (3, 2.0), (3, 2.0)]
+        );
+        assert_eq!(set.len(), 4);
+        assert!(!set.is_empty());
+    }
+
+    #[test]
+    fn small_sets_constrain_nothing() {
+        let pair = [(0, 1.0), (1, 2.0)];
+        let triple = [(0, 1.0), (1, 2.0), (2, 3.0)];
+        assert!(!LinearSosConstraint::new(SosKind::Sos1, []).constrains_anything());
+        assert!(LinearSosConstraint::new(SosKind::Sos1, []).is_empty());
+        assert!(!LinearSosConstraint::new(SosKind::Sos1, [(0, 1.0)]).constrains_anything());
+        assert!(LinearSosConstraint::new(SosKind::Sos1, pair).constrains_anything());
+        assert!(!LinearSosConstraint::new(SosKind::Sos2, pair).constrains_anything());
+        assert!(LinearSosConstraint::new(SosKind::Sos2, triple).constrains_anything());
+    }
+
+    #[test]
+    fn sets_are_added_taken_and_replaced() {
+        let mut model = model_with_sets();
+        assert!(model.has_sos());
+        assert_eq!(model.sos_constraints().len(), 2);
+        assert_eq!(model.sos_constraints()[0].name(), "pick");
+        assert_eq!(model.sos_constraints()[1].kind(), SosKind::Sos2);
+
+        let taken = model.take_sos_constraints();
+        assert_eq!(taken.len(), 2);
+        assert!(!model.has_sos());
+
+        model.set_sos_constraints(taken.clone());
+        assert_eq!(model.sos_constraints(), &taken);
+        model.add_sos_constraint(LinearSosConstraint::new(SosKind::Sos1, [(0, 1.0)]));
+        model.add_sos1([(1, 1.0)]);
+        assert_eq!(model.sos_constraints().len(), 4);
+    }
+
+    #[test]
+    fn serialized_models_list_their_sets() {
+        let mut model = LinearModel::new();
+        model.add_variable("x", VariableType::Boolean);
+        model.add_variable("y", VariableType::Boolean);
+        model.add_named_sos(SosKind::Sos1, [(1, 2.0), (0, 1.0)], "pick");
+        let serialized = serde_json::to_value(&model).unwrap();
+        let keys = serialized
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            [
+                "constraints",
+                "domain",
+                "objective",
+                "objective_offset",
+                "optimization_type",
+                "sos_constraints",
+                "variables"
+            ]
+        );
+        assert_eq!(
+            serialized["sos_constraints"],
+            json!([{
+                "name": "pick",
+                "kind": { "type": "Sos1" },
+                "indices": [1, 0],
+                "weights": [2.0, 1.0]
+            }])
+        );
+        let back: LinearModel = serde_json::from_value(serialized).unwrap();
+        assert_eq!(back.sos_constraints(), model.sos_constraints());
+    }
+
+    #[test]
+    fn models_serialized_without_sets_still_deserialize() {
+        let mut model = LinearModel::new();
+        model.add_variable("x", VariableType::Boolean);
+        model.add_constraint(vec![1.0], Comparison::LessOrEqual, 1.0);
+        let mut serialized = serde_json::to_value(&model).unwrap();
+        serialized
+            .as_object_mut()
+            .unwrap()
+            .remove("sos_constraints");
+        let back: LinearModel = serde_json::from_value(serialized).unwrap();
+        assert!(!back.has_sos());
+        assert_eq!(back.constraints().len(), 1);
+    }
+
+    #[test]
+    fn malformed_serialized_sets_are_rejected() {
+        let mismatched = serde_json::from_value::<LinearSosConstraint>(json!({
+            "name": "s",
+            "kind": { "type": "Sos2" },
+            "indices": [0, 1],
+            "weights": [1.0]
+        }));
+        assert!(
+            mismatched
+                .unwrap_err()
+                .to_string()
+                .contains("2 indices but 1 weights")
+        );
+
+        // JSON has no infinity or NaN, but JavaScript values passed through
+        // wasm do, and they reach the same conversion
+        for weight in [f64::NAN, f64::INFINITY] {
+            let data = SosConstraintData {
+                name: "s".to_string(),
+                kind: SosKind::Sos1,
+                indices: vec![0, 1],
+                weights: vec![1.0, weight],
+            };
+            let error = LinearSosConstraint::try_from(data).unwrap_err();
+            assert!(error.contains("must be finite"), "{error}");
+        }
+
+        let unknown_kind = serde_json::from_value::<LinearSosConstraint>(json!({
+            "name": "s",
+            "kind": { "type": "Sos3" },
+            "indices": [0],
+            "weights": [1.0]
+        }));
+        assert!(unknown_kind.is_err());
+    }
+
+    #[test]
+    fn sets_are_printed_in_source_syntax() {
+        let printed = model_with_sets().to_string();
+        assert_eq!(
+            printed,
+            "max x + y + z\ns.t.\n    x + y + z <= 5\n    pick: sos1 { x, y, z }\n    sos2 { 0 * z, 2.5 * x, -1 * y }\ndefine\n    x, y, z as NonNegativeReal(0, 4)"
+        );
+    }
+
+    #[test]
+    fn implicit_weights_must_follow_the_member_order() {
+        let mut model = LinearModel::new();
+        model.add_variable("a", VariableType::Boolean);
+        model.add_variable("b", VariableType::Boolean);
+        model.set_objective(vec![1.0, 1.0], OptimizationType::Max);
+        model.add_sos1([(1, 1.0), (0, 2.0)]);
+        model.add_sos1([(0, 2.0), (1, 1.0)]);
+        model.add_sos1([(0, 1.0), (1, 3.0)]);
+        let printed = model.to_string();
+        assert!(printed.contains("    sos1 { b, a }\n"), "{printed}");
+        assert!(printed.contains("    sos1 { 2 * a, 1 * b }\n"), "{printed}");
+        assert!(printed.contains("    sos1 { 1 * a, 3 * b }\n"), "{printed}");
+    }
+
+    #[test]
+    fn sets_are_exported_in_the_lp_sos_section() {
+        let lp = model_with_sets().to_lp_format();
+        assert_eq!(
+            lp,
+            "Maximize\n obj: x + y + z\nSubject To\n c1: x + y + z <= 5\nBounds\n 0 <= x <= 4\n 0 <= y <= 4\n 0 <= z <= 4\nSOS\n pick: S1:: x:1 y:2 z:3\n s2: S2:: z:0 x:2.5 y:-1\nEnd\n"
+        );
+    }
+
+    #[test]
+    fn models_without_sets_have_no_sos_section() {
+        let mut model = model_with_sets();
+        model.take_sos_constraints();
+        assert!(!model.to_lp_format().contains("SOS"));
+        assert_eq!(
+            model.to_string(),
+            "max x + y + z\ns.t.\n    x + y + z <= 5\ndefine\n    x, y, z as NonNegativeReal(0, 4)"
+        );
     }
 }

@@ -3,6 +3,7 @@ use crate::solvers::common::{
     TerminationReason, format_float,
 };
 use crate::transformers::LinearModel;
+use crate::transformers::sos::reject_sos;
 use crate::{
     Assignment, Comparison, OptimizationType, VariableType, make_constraints_map_from_assignment,
 };
@@ -61,7 +62,18 @@ impl From<MILPValue> for f64 {
 ///
 /// The default is an empty configuration, which reproduces the behaviour of
 /// [`solve_milp_lp_problem`].
+///
+/// New options may be added, so outside this crate the options are built
+/// from [`MilpOptions::default`] and then set through the public fields:
+///
+/// ```rust
+/// use rooc::MilpOptions;
+///
+/// let mut options = MilpOptions::default();
+/// options.node_limit = Some(1000);
+/// ```
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct MilpOptions {
     /// Relative MIP gap at which the branch-and-bound search may stop early.
     /// Must be a non-negative, finite number when set.
@@ -159,6 +171,7 @@ pub fn solve_milp_lp_problem_with(
     lp: &LinearModel,
     options: &MilpOptions,
 ) -> Result<SolveOutcome<LpSolution<MILPValue>>, SolverError> {
+    reject_sos(lp, "The MILP solver (microlp)")?;
     let variables = lp.variables();
     let domain = lp.domain();
     let objective = lp.objective();

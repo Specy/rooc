@@ -16,6 +16,7 @@ use crate::solvers::{
     Assignment, LpSolution, SolutionStatus, SolveOutcome, SolverError, TerminationReason,
 };
 use crate::transformers::LinearModel;
+use crate::transformers::sos::reject_sos;
 #[cfg(any(feature = "clarabel", feature = "highs"))]
 use ::good_lp::DualValues as GoodLpDualValues;
 #[cfg(any(
@@ -111,6 +112,7 @@ where
     D: FnOnce(&mut R, &[(String, ConstraintReference)]) -> IndexMap<String, f64>,
     B: FnOnce(&R) -> Option<f64>,
 {
+    reject_sos(lp, "The good_lp backend")?;
     let variables = lp.variables();
     if lp.objective().len() != variables.len() {
         return Err(SolverError::Other(format!(
@@ -366,5 +368,46 @@ fn map_resolution_error(error: ResolutionError) -> SolverError {
         ResolutionError::Infeasible => SolverError::Infeasible,
         ResolutionError::Other(message) => SolverError::Other(message.to_string()),
         ResolutionError::Str(message) => SolverError::Other(message),
+    }
+}
+
+#[cfg(all(test, feature = "clarabel"))]
+mod tests {
+    use super::*;
+    use crate::math::SosKind;
+
+    fn solve(lp: &LinearModel) -> Result<SolveOutcome<LpSolution<f64>>, SolverError> {
+        solve_with_good_lp(
+            lp,
+            ::good_lp::clarabel,
+            |model, _| Ok(model),
+            |_| Ok(()),
+            |_, _| IndexMap::new(),
+            |_| None,
+        )
+    }
+
+    /// Every good_lp backend goes through this entry point, so it rejects the
+    /// sets by itself, whatever its caller checked before.
+    #[test]
+    fn good_lp_backends_reject_sets() {
+        let mut model = LinearModel::new();
+        model.add_variable("x", VariableType::NonNegativeReal(0.0, 1.0));
+        model.add_variable("y", VariableType::NonNegativeReal(0.0, 1.0));
+        model.set_objective(vec![1.0, 1.0], OptimizationType::Max);
+        let solution = solve(&model).unwrap().into_solution().unwrap();
+        assert!((solution.value() - 2.0).abs() < 1e-6);
+
+        model.add_named_sos(SosKind::Sos1, [(0, 1.0), (1, 2.0)], "pick");
+        assert!(matches!(
+            solve(&model),
+            Err(SolverError::UnsupportedSpecialOrderedSets { .. })
+        ));
+
+        model.add_sos1([(0, 1.0), (0, 2.0)]);
+        assert!(matches!(
+            solve(&model),
+            Err(SolverError::InvalidSpecialOrderedSet { set, .. }) if set == "#2"
+        ));
     }
 }

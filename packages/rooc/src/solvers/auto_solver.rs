@@ -1,3 +1,4 @@
+use crate::transformers::sos::reject_sos;
 use crate::{LinearModel, LpSolution, MILPValue, SolveOutcome, SolverError, solve_milp_lp_problem};
 use indexmap::IndexMap;
 
@@ -46,6 +47,7 @@ use indexmap::IndexMap;
 /// let solution = auto_solver(&model).unwrap().into_solution().unwrap();
 /// ```
 pub fn auto_solver(lp: &LinearModel) -> Result<SolveOutcome<LpSolution<MILPValue>>, SolverError> {
+    reject_sos(lp, "The auto solver")?;
     if lp.domain().is_empty() {
         // A variable-free model still carries a constant objective (the offset).
         // There is nothing to search, so this is trivially optimal.

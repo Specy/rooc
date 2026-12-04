@@ -4,6 +4,7 @@ use super::good_lp::{collect_good_lp_duals, solve_with_good_lp};
 use super::{LpSolution, SolveOutcome, SolverError, find_invalid_variables};
 use crate::math::VariableType;
 use crate::transformers::LinearModel;
+use crate::transformers::sos::reject_sos;
 use ::clarabel::solver::SolverStatus;
 use ::good_lp::SolutionWithDual;
 
@@ -39,6 +40,9 @@ use ::good_lp::SolutionWithDual;
 pub fn solve_real_lp_problem_clarabel(
     lp: &LinearModel,
 ) -> Result<SolveOutcome<LpSolution<f64>>, SolverError> {
+    // Clarabel only solves continuous models, so the sets cannot be lowered
+    // to binaries for it.
+    reject_sos(lp, "Clarabel")?;
     let domain = lp.domain();
     let invalid_variables = find_invalid_variables(domain, |var| {
         matches!(
