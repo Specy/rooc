@@ -144,6 +144,23 @@ impl Default for BoundsOptions {
     }
 }
 
+/// Which constraints take part in bound propagation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PropagationScope {
+    /// Every constraint: the bounds describe the feasible region of the model.
+    AllConstraints,
+    /// Affine constraints only. The linearizer emits those rows as they are,
+    /// so the bounds they imply hold in the linear model however the other
+    /// constraints get rewritten.
+    AffineConstraints,
+}
+
+/// Whether the expression is affine in the model variables: sums, differences
+/// and constant scalings of variables and numbers.
+pub(crate) fn is_affine(exp: &Exp) -> bool {
+    AffineForm::from_exp(exp).is_some()
+}
+
 #[derive(Debug, Clone)]
 struct AffineForm {
     coefficients: IndexMap<String, f64>,
@@ -271,6 +288,28 @@ impl BoundsAnalyzer {
         Self::analyze_with_options(domain, constraints, BoundsOptions::default())
     }
 
+    /// Bounds implied by the declared domains and the affine constraints
+    /// alone. Unlike the bounds of [`BoundsAnalyzer::analyze`], which may come
+    /// from a constraint that the linearizer later rewrites, these stay
+    /// enforced by the linear model: a rewrite that drops part of an
+    /// expression can rely on them without anything else.
+    pub(crate) fn analyze_affine(
+        domain: &IndexMap<String, DomainVariable>,
+        constraints: &[Constraint],
+    ) -> Self {
+        let options = BoundsOptions::default();
+        let mut analyzer = Self {
+            tolerance: options.tolerance,
+            ..Self::from_domain(domain)
+        };
+        analyzer.propagate_constraints(
+            constraints,
+            options.max_steps,
+            PropagationScope::AffineConstraints,
+        );
+        analyzer
+    }
+
     fn analyze_with_options(
         domain: &IndexMap<String, DomainVariable>,
         constraints: &[Constraint],
@@ -280,7 +319,11 @@ impl BoundsAnalyzer {
             tolerance: options.tolerance,
             ..Self::from_domain(domain)
         };
-        analyzer.propagate_affine_constraints(constraints, options.max_steps);
+        analyzer.propagate_constraints(
+            constraints,
+            options.max_steps,
+            PropagationScope::AllConstraints,
+        );
         analyzer
     }
 
@@ -413,13 +456,28 @@ impl BoundsAnalyzer {
         }
     }
 
-    fn propagate_affine_constraints(&mut self, constraints: &[Constraint], max_steps: usize) {
+    fn propagate_constraints(
+        &mut self,
+        constraints: &[Constraint],
+        max_steps: usize,
+        scope: PropagationScope,
+    ) {
         let forms = constraints
             .iter()
             .map(AffineForm::from_constraint)
             .collect::<Vec<_>>();
+        let in_scope = forms
+            .iter()
+            .map(|form| match scope {
+                PropagationScope::AllConstraints => true,
+                PropagationScope::AffineConstraints => form.is_some(),
+            })
+            .collect::<Vec<_>>();
         let mut dependencies: IndexMap<String, Vec<usize>> = IndexMap::new();
         for (index, constraint) in constraints.iter().enumerate() {
+            if !in_scope[index] {
+                continue;
+            }
             let names = if let Some(form) = &forms[index] {
                 form.coefficients.keys().cloned().collect()
             } else {
@@ -433,8 +491,10 @@ impl BoundsAnalyzer {
             }
         }
 
-        let mut queue = (0..constraints.len()).collect::<VecDeque<_>>();
-        let mut queued = vec![true; constraints.len()];
+        let mut queue = (0..constraints.len())
+            .filter(|index| in_scope[*index])
+            .collect::<VecDeque<_>>();
+        let mut queued = in_scope;
         let mut steps = 0usize;
         while let Some(index) = queue.pop_front() {
             queued[index] = false;
@@ -825,6 +885,46 @@ mod tests {
         assert_eq!(
             analyzer.variable_bounds["x"],
             Bounds::new(f64::NEG_INFINITY, 3.5)
+        );
+    }
+
+    #[test]
+    fn affine_analysis_ignores_bounds_implied_by_nonlinear_constraints() {
+        let domain = domain_with(&[
+            ("x", VariableType::Real(f64::NEG_INFINITY, f64::INFINITY)),
+            ("y", VariableType::Real(f64::NEG_INFINITY, f64::INFINITY)),
+        ]);
+        let constraints = vec![
+            // abs { x } <= x proves x >= 0, but only for as long as the
+            // constraint is not rewritten
+            Constraint::new(
+                Exp::Abs(Exp::Variable("x".to_string()).to_box()),
+                Comparison::LessOrEqual,
+                Exp::Variable("x".to_string()),
+                "nonlinear".to_string(),
+            ),
+            Constraint::new(
+                Exp::Variable("y".to_string()),
+                Comparison::GreaterOrEqual,
+                Exp::Number(3.0),
+                "affine".to_string(),
+            ),
+        ];
+
+        let all = BoundsAnalyzer::analyze(&domain, &constraints);
+        assert_eq!(
+            all.bounds_of(&Exp::Variable("x".to_string())),
+            Bounds::new(0.0, f64::INFINITY)
+        );
+
+        let affine = BoundsAnalyzer::analyze_affine(&domain, &constraints);
+        assert_eq!(
+            affine.bounds_of(&Exp::Variable("x".to_string())),
+            Bounds::UNBOUNDED
+        );
+        assert_eq!(
+            affine.bounds_of(&Exp::Variable("y".to_string())),
+            Bounds::new(3.0, f64::INFINITY)
         );
     }
 

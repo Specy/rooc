@@ -745,6 +745,167 @@ mod linearization_semantics_tests {
     }
 
     #[test]
+    fn rewrites_keep_the_bounds_that_only_the_rewritten_constraint_implies() {
+        // each model proves a bound through a nonlinear constraint, and that
+        // bound lets the constraint be simplified: dropping the abs, or an
+        // operand of the min/max. The variables are unbounded so that
+        // nothing else in the model implies the bound.
+        let x_assignments = enumerate_integer_assignments(&[("x", -3..=6)]);
+        for source in [
+            "solve\ns.t.\n    abs { x } <= x\ndefine\n    x as Real",
+            "solve\ns.t.\n    x >= abs { x }\ndefine\n    x as Real",
+            "solve\ns.t.\n    abs { x } = x\ndefine\n    x as Real",
+            "solve\ns.t.\n    abs { x } <= -x\ndefine\n    x as Real",
+            "solve\ns.t.\n    abs { x } <= 0\ndefine\n    x as Real",
+            "solve\ns.t.\n    abs { x - 3 } <= 0\ndefine\n    x as Real",
+            "solve\ns.t.\n    min { x, 5 } >= 5\ndefine\n    x as Real",
+            "solve\ns.t.\n    max { x, 2 } <= 2\ndefine\n    x as Real",
+            "solve\ns.t.\n    max { x, 0 } <= x\ndefine\n    x as Real",
+            "solve\ns.t.\n    min { x, 0 } >= x\ndefine\n    x as Real",
+            "solve\ns.t.\n    min { x, 5 } >= 5\ndefine\n    x as IntegerRange(-3, 6)",
+        ] {
+            assert_projection_matches_source(source, &x_assignments);
+        }
+
+        // the bound of one constraint simplifies another one, which in turn
+        // is the only reason the first bound holds
+        let xy_assignments = enumerate_integer_assignments(&[("x", -3..=3), ("y", -3..=3)]);
+        for source in [
+            "solve\ns.t.\n    abs { x } <= y\n    y <= x\ndefine\n    x, y as Real",
+            "solve\ns.t.\n    abs { x } <= y\n    abs { y } <= x\ndefine\n    x, y as Real",
+            "solve\ns.t.\n    max { x, y } <= y\n    abs { y } <= x\ndefine\n    x, y as Real",
+            "solve\ns.t.\n    min { x, y, 2 } >= 2\n    max { x, y } <= 2\ndefine\n    x, y as Real",
+        ] {
+            assert_projection_matches_source(source, &xy_assignments);
+        }
+
+        let linear =
+            compile("min x\ns.t.\n    abs { x } <= x\n    x >= -10\ndefine\n    x as Real")
+                .unwrap();
+        assert_close(
+            solve_milp_lp_problem(&linear)
+                .unwrap()
+                .into_solution()
+                .unwrap()
+                .value(),
+            0.0,
+        );
+        let infeasible = compile(
+            "min x\ns.t.\n    abs { x } <= x\n    x <= -1\n    x >= -10\ndefine\n    x as Real",
+        )
+        .unwrap();
+        assert!(matches!(
+            solve_milp_lp_problem(&infeasible),
+            Err(SolverError::Infeasible)
+        ));
+    }
+
+    #[test]
+    fn facts_behind_a_rewrite_are_stated_once_and_only_when_needed() {
+        // bounds from affine rows are enforced by those rows already
+        let enforced =
+            compile("max abs { x }\ns.t.\n    x >= 1\n    x <= 3\ndefine\n    x as Real").unwrap();
+        assert_eq!(enforced.constraints().len(), 2);
+        let declared =
+            compile("max max { x, 10 }\ns.t.\n    x = x\ndefine\n    x as Real(0, 5)").unwrap();
+        assert_eq!(declared.constraints().len(), 1);
+
+        // x >= 0 only follows from the first constraint, so it becomes a row
+        // of its own, shared by every rewrite that needs it
+        let stated = compile(
+            "min x\ns.t.\n    abs { x } <= x\n    abs { x } + abs { x } <= 2 * x + 4\ndefine\n    x as Real",
+        )
+        .unwrap();
+        assert!(
+            stated
+                .variables()
+                .iter()
+                .all(|name| !name.starts_with("$abs_"))
+        );
+        let facts = stated
+            .constraints()
+            .iter()
+            .filter(|constraint| {
+                constraint.terms().collect::<Vec<_>>() == vec![(0, 1.0)]
+                    && *constraint.constraint_type() == Comparison::GreaterOrEqual
+                    && constraint.rhs() == 0.0
+            })
+            .count();
+        assert_eq!(facts, 1);
+        assert_eq!(stated.constraints().len(), 3);
+
+        // a sign known only through another nonlinear constraint still
+        // spares the exact formulation, which here would need finite bounds
+        let chained = compile(
+            "min y\ns.t.\n    abs { x } <= y\n    abs { y } >= 2\ndefine\n    x, y as Real",
+        )
+        .unwrap();
+        assert!(!chained.variables().contains(&"$abs_1".to_string()));
+        assert_close(
+            solve_milp_lp_problem(&chained)
+                .unwrap()
+                .into_solution()
+                .unwrap()
+                .value(),
+            2.0,
+        );
+    }
+
+    #[test]
+    fn constant_factors_are_folded_before_being_distributed() {
+        // (5 - 2) * abs { x } is 3 * abs { x }: distributing first would ask
+        // for the exact value of the subtracted copy, which needs bounds
+        let folded =
+            compile("min (5 - 2) * abs { x } + y\ns.t.\n    y >= 0\ndefine\n    x, y as Real")
+                .unwrap_or_else(|error| panic!("unexpected linearization error: {error}"));
+        assert_close(
+            solve_milp_lp_problem(&folded)
+                .unwrap()
+                .into_solution()
+                .unwrap()
+                .value(),
+            0.0,
+        );
+
+        // and a constant sum would linearize the same abs once per term
+        let single = compile(
+            "max (1 + 1) * abs { x }\ns.t.\n    x >= -3\n    x <= 2\ndefine\n    x as Real",
+        )
+        .unwrap();
+        let auxiliaries = single
+            .variables()
+            .iter()
+            .filter(|name| name.starts_with("$abs_"))
+            .count();
+        assert_eq!(auxiliaries, 2, "one value and one sign selector");
+        assert_close(
+            solve_milp_lp_problem(&single)
+                .unwrap()
+                .into_solution()
+                .unwrap()
+                .value(),
+            6.0,
+        );
+    }
+
+    #[test]
+    fn constants_have_the_same_truth_value_under_every_logic_operator() {
+        // a constant is true unless it is zero: and/or always folded it that
+        // way, the binary operators used to reject anything but 0 and 1
+        for source in [
+            "solve\ns.t.\n    a and 2\ndefine\n    a as Boolean",
+            "solve\ns.t.\n    a xor 2\ndefine\n    a as Boolean",
+            "solve\ns.t.\n    2 xor a\ndefine\n    a as Boolean",
+            "solve\ns.t.\n    a iff 0.5\ndefine\n    a as Boolean",
+            "solve\ns.t.\n    a implies 0\ndefine\n    a as Boolean",
+            "solve\ns.t.\n    3 implies a\ndefine\n    a as Boolean",
+            "solve\ns.t.\n    (a implies 0.5) + a <= 1\ndefine\n    a as Boolean",
+        ] {
+            assert_boolean_projection(source, &["a"]);
+        }
+    }
+
+    #[test]
     fn exact_extremes_report_missing_bounds() {
         assert!(matches!(
             compile("max max { x, 0 }\ns.t.\n    x = x\ndefine\n    x as Real").unwrap_err(),

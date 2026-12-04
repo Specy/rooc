@@ -240,7 +240,9 @@ impl Exp {
                     (Exp::Number(a), Exp::Number(b)) => {
                         Exp::Number(logic_number(num_truthy(a) != num_truthy(b)))
                     }
-                    (lhs, rhs) => Exp::Xor(lhs.to_box(), rhs.to_box()),
+                    (lhs, rhs) => {
+                        Exp::Xor(logic_operand(lhs).to_box(), logic_operand(rhs).to_box())
+                    }
                 }
             }
             Exp::Implies(lhs, rhs) => {
@@ -250,7 +252,9 @@ impl Exp {
                     (Exp::Number(a), Exp::Number(b)) => {
                         Exp::Number(logic_number(!num_truthy(a) || num_truthy(b)))
                     }
-                    (lhs, rhs) => Exp::Implies(lhs.to_box(), rhs.to_box()),
+                    (lhs, rhs) => {
+                        Exp::Implies(logic_operand(lhs).to_box(), logic_operand(rhs).to_box())
+                    }
                 }
             }
             Exp::Iff(lhs, rhs) => {
@@ -260,7 +264,9 @@ impl Exp {
                     (Exp::Number(a), Exp::Number(b)) => {
                         Exp::Number(logic_number(num_truthy(a) == num_truthy(b)))
                     }
-                    (lhs, rhs) => Exp::Iff(lhs.to_box(), rhs.to_box()),
+                    (lhs, rhs) => {
+                        Exp::Iff(logic_operand(lhs).to_box(), logic_operand(rhs).to_box())
+                    }
                 }
             }
             Exp::Max(exps) => {
@@ -451,6 +457,17 @@ fn num_truthy(value: f64) -> bool {
 /// Converts a truth value into its 0/1 numeric representation.
 fn logic_number(value: bool) -> f64 {
     if value { 1.0 } else { 0.0 }
+}
+
+/// Writes a constant operand of a logic operator as its truth value, so that
+/// every constant counts as true unless it is zero whichever operator it is
+/// under. `and` and `or` drop or absorb their constants, the binary operators
+/// keep them, and the linearizer only accepts 0 and 1 there.
+fn logic_operand(exp: Exp) -> Exp {
+    match exp {
+        Exp::Number(value) => Exp::Number(logic_number(num_truthy(value))),
+        exp => exp,
+    }
 }
 
 /// Simplifies an n-ary logic expression: children are simplified, nested

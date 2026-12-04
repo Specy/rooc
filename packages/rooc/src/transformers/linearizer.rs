@@ -1,9 +1,8 @@
-use crate::math::float_lt;
 use crate::math::{BinOp, UnOp};
 use crate::math::{Comparison, OptimizationType, VariableType};
 use crate::parser::model_transformer::DomainVariable;
 use crate::parser::model_transformer::{Constraint, Exp, Model};
-use crate::transformers::bounds::BoundsAnalyzer;
+use crate::transformers::bounds::{BoundsAnalyzer, is_affine};
 use crate::transformers::linear_model::{LinearConstraint, LinearModel};
 use crate::utils::{InputSpan, fold_balanced};
 use indexmap::{IndexMap, IndexSet};
@@ -291,10 +290,11 @@ impl Exp {
             }
             Exp::Abs(exp) => {
                 let inner_bounds = linearizer_context.bounds.bounds_of(exp);
-                if inner_bounds.lower >= 0.0 {
+                let zero = Exp::Number(0.0);
+                if inner_bounds.lower >= 0.0 && linearizer_context.ensure_at_least(exp, &zero) {
                     return exp.linearize(linearizer_context, requirement);
                 }
-                if inner_bounds.upper <= 0.0 {
+                if inner_bounds.upper <= 0.0 && linearizer_context.ensure_at_most(exp, &zero) {
                     let mut value = exp.linearize(linearizer_context, requirement.reversed())?;
                     value.mul_by(-1.0);
                     return Ok(value);
@@ -414,7 +414,21 @@ fn linearize_extreme(
             let equal_fixed = bounds.lower == bounds.upper
                 && other_bounds.lower == other_bounds.upper
                 && bounds.lower == other_bounds.lower;
-            if !equal_fixed || other_index < index {
+            if equal_fixed && other_index > index {
+                //of two operands fixed to the same value the first one is kept
+                continue;
+            }
+            //the operand can only be dropped if the model enforces that the
+            //other one is never worse
+            let enforced = match kind {
+                ExtremeKind::Max => {
+                    linearizer_context.ensure_at_most(&exps[index], &exps[other_index])
+                }
+                ExtremeKind::Min => {
+                    linearizer_context.ensure_at_least(&exps[index], &exps[other_index])
+                }
+            };
+            if enforced {
                 dominated = true;
                 break;
             }
@@ -1340,23 +1354,6 @@ struct MidLinearConstraint {
 }
 
 impl MidLinearConstraint {
-    /// Creates a new intermediate linear constraint.
-    ///
-    /// # Arguments
-    /// * `lhs` - Map of variable names to their coefficients
-    /// * `rhs` - Right-hand side constant
-    /// * `comparison` - Comparison operator
-    /// * `name` - Name of the constraint
-    #[allow(unused)]
-    pub fn new(lhs: IndexMap<String, f64>, rhs: f64, comparison: Comparison, name: String) -> Self {
-        MidLinearConstraint {
-            name,
-            lhs,
-            rhs,
-            comparison,
-        }
-    }
-
     /// Creates a new constraint from a linearization context.
     ///
     /// # Arguments
@@ -1390,30 +1387,11 @@ impl MidLinearConstraint {
     }
 }
 
-impl Display for MidLinearConstraint {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut lhs = String::new();
-        for (name, val) in self.lhs.iter() {
-            if float_lt(*val, 0.0) {
-                lhs.push_str(&format!(" - {}{}", val.abs(), name));
-            } else {
-                lhs.push_str(&format!(" + {}{}", val, name));
-            }
-        }
-        lhs.pop();
-        write!(f, "{} {} {}", lhs, self.comparison, self.rhs)
-    }
-}
-
 /// Manages the linearization process for expressions and constraints.
 #[derive(Default)]
 pub struct Linearizer {
     constraints: VecDeque<Constraint>,
     linear_constraints: Vec<MidLinearConstraint>,
-    #[allow(dead_code)]
-    surplus_count: u32,
-    #[allow(dead_code)]
-    slack_count: u32,
     min_count: u32,
     max_count: u32,
     abs_count: u32,
@@ -1424,7 +1402,25 @@ pub struct Linearizer {
     iff_count: u32,
     logic_witness_count: u32,
     domain: IndexMap<String, DomainVariable>,
+    /// Bounds implied by the whole model. They size the big-M rows and the
+    /// auxiliary variables, where a bound can only cut off points that the
+    /// model already excludes.
     bounds: BoundsAnalyzer,
+    /// Bounds that the linear model enforces whatever happens to the
+    /// nonlinear constraints: declared domains and affine rows. Rewrites that
+    /// drop part of an expression have to be justified by these, see
+    /// [`Linearizer::state_fact`].
+    enforced_bounds: BoundsAnalyzer,
+    /// Facts already stated as extra rows, so each one is emitted once.
+    stated_facts: IndexSet<String>,
+}
+
+/// Brings an expression to the shape the linearizer works on. Constants are
+/// folded before distributing: otherwise `(5 - 2) * abs { x }` becomes
+/// `5 * abs { x } - 2 * abs { x }`, which linearizes the absolute value twice
+/// and asks for the exact value of the subtracted copy.
+fn normalize(exp: Exp) -> Exp {
+    exp.simplify().flatten().simplify()
 }
 
 impl Linearizer {
@@ -1443,18 +1439,12 @@ impl Linearizer {
         domain: IndexMap<String, DomainVariable>,
     ) -> Self {
         let bounds = BoundsAnalyzer::analyze(&domain, &constraints);
-        Self::new_from_with_bounds(constraints, domain, bounds)
-    }
-
-    fn new_from_with_bounds(
-        constraints: Vec<Constraint>,
-        domain: IndexMap<String, DomainVariable>,
-        bounds: BoundsAnalyzer,
-    ) -> Self {
+        let enforced_bounds = BoundsAnalyzer::analyze_affine(&domain, &constraints);
         Self {
             constraints: constraints.into_iter().collect(),
             domain,
             bounds,
+            enforced_bounds,
             ..Self::default()
         }
     }
@@ -1484,9 +1474,7 @@ impl Linearizer {
         rhs: Exp,
         name: String,
     ) -> Result<(), LinearizationError> {
-        let exp = Exp::BinOp(BinOp::Sub, lhs.to_box(), rhs.to_box())
-            .flatten()
-            .simplify();
+        let exp = normalize(Exp::BinOp(BinOp::Sub, lhs.to_box(), rhs.to_box()));
         let requirement = match comparison {
             Comparison::LessOrEqual | Comparison::Less => ValueRequirement::PreferLower,
             Comparison::GreaterOrEqual | Comparison::Greater => ValueRequirement::PreferHigher,
@@ -1498,6 +1486,53 @@ impl Linearizer {
                 value, comparison, name,
             ));
         Ok(())
+    }
+
+    /// Makes sure the linear model enforces `lhs >= rhs`, see
+    /// [`Linearizer::state_fact`]. Returns false if it can not.
+    fn ensure_at_least(&mut self, lhs: &Exp, rhs: &Exp) -> bool {
+        let enforced =
+            self.enforced_bounds.bounds_of(lhs).lower >= self.enforced_bounds.bounds_of(rhs).upper;
+        enforced || self.state_fact(lhs, Comparison::GreaterOrEqual, rhs)
+    }
+
+    /// Makes sure the linear model enforces `lhs <= rhs`, see
+    /// [`Linearizer::state_fact`]. Returns false if it can not.
+    fn ensure_at_most(&mut self, lhs: &Exp, rhs: &Exp) -> bool {
+        let enforced =
+            self.enforced_bounds.bounds_of(lhs).upper <= self.enforced_bounds.bounds_of(rhs).lower;
+        enforced || self.state_fact(lhs, Comparison::LessOrEqual, rhs)
+    }
+
+    /// States as an extra row a fact that the bounds analysis proved, so that
+    /// a rewrite relying on it keeps the model equivalent.
+    ///
+    /// The analysis also reads bounds out of the nonlinear constraints, which
+    /// are the ones being rewritten, and a constraint simplified through a
+    /// bound that only it implies no longer implies it: `abs { x } <= x`
+    /// proves `x >= 0`, which would turn it into `x <= x`. A rewrite that
+    /// drops part of an expression therefore needs its fact to hold on its
+    /// own, through the declared domains and the affine rows or through the
+    /// row added here.
+    ///
+    /// Only affine facts are stated, a nonlinear one would need a rewrite of
+    /// its own. Returns false when the fact is not affine, in which case the
+    /// caller keeps the general formulation.
+    fn state_fact(&mut self, lhs: &Exp, comparison: Comparison, rhs: &Exp) -> bool {
+        if !is_affine(lhs) || !is_affine(rhs) {
+            return false;
+        }
+        //a constant goes on the right, so the row reads like a variable bound
+        let (lhs, comparison, rhs) = match (lhs, rhs) {
+            (Exp::Number(_), Exp::Number(_)) => (lhs, comparison, rhs),
+            (Exp::Number(_), _) => (rhs, reversed_comparison(comparison), lhs),
+            (_, _) => (lhs, comparison, rhs),
+        };
+        let fact = Constraint::new(lhs.clone(), comparison, rhs.clone(), String::new());
+        if self.stated_facts.insert(fact.to_string()) {
+            self.add_constraint(fact);
+        }
+        true
     }
 
     /// Declares a new variable in the domain.
@@ -1514,6 +1549,7 @@ impl Linearizer {
             return Err(LinearizationError::VarAlreadyDeclared(name));
         }
         self.bounds.insert_variable(name.clone(), &as_type);
+        self.enforced_bounds.insert_variable(name.clone(), &as_type);
         let mut var = DomainVariable::new(as_type, InputSpan::default());
         var.increment_usage();
         self.domain.insert(name, var);
@@ -1539,10 +1575,9 @@ impl Linearizer {
     /// * `Err(LinearizationError)` - If linearization fails
     pub fn linearize(model: Model) -> Result<LinearModel, LinearizationError> {
         let (objective, constraints, domain) = model.into_components();
-        let bounds = BoundsAnalyzer::analyze(&domain, &constraints);
-        let mut context = Linearizer::new_from_with_bounds(constraints, domain, bounds);
+        let mut context = Linearizer::new_from(constraints, domain);
         let objective_type = objective.objective_type.clone();
-        let objective_exp = objective.rhs.flatten().simplify();
+        let objective_exp = normalize(objective.rhs);
         let objective_requirement = match &objective_type {
             OptimizationType::Min => ValueRequirement::PreferLower,
             OptimizationType::Max => ValueRequirement::PreferHigher,
@@ -1552,8 +1587,8 @@ impl Linearizer {
         while let Some(constraint) = context.pop_constraint() {
             let is_logic_assertion = constraint.is_logic_assertion();
             let (lhs, op, rhs, name) = constraint.into_parts();
-            let lhs = lhs.flatten().simplify();
-            let rhs = rhs.flatten().simplify();
+            let lhs = normalize(lhs);
+            let rhs = normalize(rhs);
             if is_logic_assertion {
                 lower_logic_assertion(&lhs, true, &name, &mut context)?;
                 continue;
@@ -1805,7 +1840,6 @@ impl LinearizationContext {
         self.current_rhs += rhs;
     }
 
-    #[allow(unused)]
     /// Returns a reference to the map of variables and their coefficients.
     pub fn vars(&self) -> &IndexMap<String, f64> {
         &self.current_vars
@@ -1814,15 +1848,6 @@ impl LinearizationContext {
     /// Returns the constant term (RHS).
     pub fn rhs(&self) -> f64 {
         self.current_rhs
-    }
-
-    #[allow(unused)]
-    /// Checks if a variable exists in the context.
-    ///
-    /// # Arguments
-    /// * `name` - Name of the variable to check
-    pub fn has_var(&self, name: &String) -> bool {
-        self.current_vars.contains_key(name)
     }
 
     /// Multiplies all coefficients and the RHS by a scalar value.
