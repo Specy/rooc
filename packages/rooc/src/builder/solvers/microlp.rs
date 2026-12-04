@@ -56,4 +56,8 @@ impl Solver for Microlp {
         };
         solve_milp_lp_problem_with(model, &options)
     }
+
+    fn supports_sos(&self) -> bool {
+        true
+    }
 }

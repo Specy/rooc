@@ -76,12 +76,12 @@ pub fn solve_real_lp_problem_clarabel(
             }
             Ok(())
         },
-        |solution, references| {
+        |solution, references, _| {
             let dual = solution.compute_dual();
             collect_good_lp_duals(dual, references)
         },
         // Clarabel solves continuous models, where there is no branch-and-bound
         // bound distinct from the objective value itself.
-        |_| None,
+        |_, _| None,
     )
 }

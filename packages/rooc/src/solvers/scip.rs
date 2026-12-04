@@ -21,7 +21,7 @@ pub(crate) fn solve_lp_problem_scip_with_options(
         ::good_lp::scip,
         |model, variables| apply_mip_options(model, options, variables),
         |_| Ok(()),
-        |_, _| IndexMap::new(),
-        |_| None,
+        |_, _, _| IndexMap::new(),
+        |_, _| None,
     )
 }

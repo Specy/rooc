@@ -57,6 +57,10 @@ impl Solver for Scip {
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_lp_problem_scip(model)
     }
+
+    fn supports_sos(&self) -> bool {
+        true
+    }
 }
 
 impl Solver for ScipOptions {
@@ -64,5 +68,9 @@ impl Solver for ScipOptions {
 
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_lp_problem_scip_with_options(model, &self.options)
+    }
+
+    fn supports_sos(&self) -> bool {
+        true
     }
 }

@@ -771,6 +771,11 @@ impl LinearModel {
         ));
     }
 
+    /// Appends an already built constraint, without checking its indexes.
+    pub(crate) fn push_constraint(&mut self, constraint: LinearConstraint) {
+        self.constraints.push(constraint);
+    }
+
     /// Sets the objective function of the model.
     ///
     /// # Arguments

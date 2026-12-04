@@ -3,7 +3,7 @@ use crate::solvers::common::{
     TerminationReason, format_float,
 };
 use crate::transformers::LinearModel;
-use crate::transformers::sos::reject_sos;
+use crate::transformers::sos::lower_sos;
 use crate::{
     Assignment, Comparison, OptimizationType, VariableType, make_constraints_map_from_assignment,
 };
@@ -120,6 +120,11 @@ fn milp_value(value: f64, variable_type: &VariableType) -> MILPValue {
 /// Takes a linear model containing real, non-negative real, boolean, and integer variables and returns
 /// an optimal solution or an error if the problem cannot be solved.
 ///
+/// Special ordered sets are lowered to binaries and rows first, see
+/// [`lower_sos`](crate::lower_sos), and only the variables of `lp` are
+/// reported. Their members need finite bounds, see
+/// [`sos_member_bounds`](crate::sos_member_bounds).
+///
 /// # Arguments
 /// * `lp` - The mixed-integer linear programming model to solve
 ///
@@ -171,10 +176,13 @@ pub fn solve_milp_lp_problem_with(
     lp: &LinearModel,
     options: &MilpOptions,
 ) -> Result<SolveOutcome<LpSolution<MILPValue>>, SolverError> {
-    reject_sos(lp, "The MILP solver (microlp)")?;
-    let variables = lp.variables();
-    let domain = lp.domain();
-    let objective = lp.objective();
+    let lowered = lower_sos(lp)?;
+    let solved: &LinearModel = &lowered;
+    // lowering appends its variables, so the ones of `lp` come first
+    let original_variables = lp.variables().len();
+    let variables = solved.variables();
+    let domain = solved.domain();
+    let objective = solved.objective();
     if objective.len() != variables.len() {
         return Err(SolverError::Other(format!(
             "objective length {} does not match variable count {}",
@@ -203,7 +211,7 @@ pub fn solve_milp_lp_problem_with(
         microlp_vars.push(added_var);
     }
 
-    for constraint in lp.constraints() {
+    for constraint in solved.constraints() {
         if let Some(index) = constraint.indices().last()
             && *index >= microlp_vars.len()
         {
@@ -263,7 +271,7 @@ pub fn solve_milp_lp_problem_with(
             // objective, so it is passed through untouched.
             let best_bound = stats.best_bound.map(|bound| bound + lp.objective_offset());
             let gap = stats.gap;
-            let assignment = microlp_vars
+            let assignment = microlp_vars[..original_variables]
                 .iter()
                 .zip(variables)
                 .map(|(v, name)| {
@@ -276,7 +284,7 @@ pub fn solve_milp_lp_problem_with(
                     }
                 })
                 .collect();
-            let coeffs = microlp_vars
+            let coeffs = microlp_vars[..original_variables]
                 .iter()
                 .map(|v| solution.var_value(*v))
                 .collect::<Vec<f64>>();

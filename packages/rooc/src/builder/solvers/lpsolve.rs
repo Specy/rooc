@@ -40,6 +40,10 @@ impl Solver for LpSolve {
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_lp_problem_lpsolve(model)
     }
+
+    fn supports_sos(&self) -> bool {
+        true
+    }
 }
 
 impl Solver for LpSolveOptions {
@@ -47,5 +51,9 @@ impl Solver for LpSolveOptions {
 
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_lp_problem_lpsolve_with_options(model, &self.options)
+    }
+
+    fn supports_sos(&self) -> bool {
+        true
     }
 }

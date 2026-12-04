@@ -40,6 +40,10 @@ impl Solver for Cplex {
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_lp_problem_cplex(model)
     }
+
+    fn supports_sos(&self) -> bool {
+        true
+    }
 }
 
 impl Solver for CplexOptions {
@@ -47,5 +51,9 @@ impl Solver for CplexOptions {
 
     fn solve(&self, model: &LinearModel) -> Result<SolveOutcome<Self::Solution>, SolverError> {
         solve_lp_problem_cplex_with_options(model, &self.options)
+    }
+
+    fn supports_sos(&self) -> bool {
+        true
     }
 }

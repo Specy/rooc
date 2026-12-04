@@ -10,6 +10,7 @@ use crate::parser::model_transformer::{Constraint, Model, Objective};
 use crate::solvers::{SolveOutcome, SolverError};
 use crate::transformers::linear_model::LinearModel;
 use crate::transformers::linearizer::{LinearizationError, Linearizer};
+use crate::transformers::sos::lower_sos;
 use indexmap::IndexMap;
 
 /// Index-based constraint used internally in the ModelBuilder.
@@ -204,13 +205,21 @@ impl ModelBuilder {
     /// A solver that stops at a limit without finding an assignment yields
     /// [`SolveOutcome::Interrupted`]. Use
     /// [`SolveOutcome::into_solution`] when a solution is required.
+    ///
+    /// Special ordered sets are lowered to binaries and rows before calling a
+    /// solver whose [`Solver::supports_sos`] is `false`, see
+    /// [`lower_sos`](crate::lower_sos).
     pub fn solve_with<S: Solver>(
         self,
         solver: S,
     ) -> Result<SolveOutcome<BuilderSolution<S>>, BuilderError> {
         let variable_names = self.variable_names.clone();
         let linearized = self.linearize()?;
-        let outcome = solver.solve(&linearized)?;
+        let outcome = if solver.supports_sos() {
+            solver.solve(&linearized)?
+        } else {
+            solver.solve(&*lower_sos(&linearized)?)?
+        };
         Ok(outcome.map(|solution| BuilderSolution::new(solution, variable_names)))
     }
 }

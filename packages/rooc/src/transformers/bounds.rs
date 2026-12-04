@@ -339,9 +339,6 @@ impl BoundsAnalyzer {
     }
 
     /// Bounds implied by the declared domains and the rows of a linear model.
-    // TODO: used by the special ordered sets support, which checks that the
-    // members of a set are bounded on the linear model itself
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn analyze_linear_model(model: &LinearModel) -> Self {
         let rows = model
             .constraints()
@@ -363,9 +360,17 @@ impl BoundsAnalyzer {
     /// Whether propagation proved that the constraints contradict each other.
     /// The bounds are then left as they were when it was found, so an
     /// unbounded variable says nothing about the model.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn detected_infeasible(&self) -> bool {
         self.detected_infeasible
+    }
+
+    /// The bounds of a variable by name, unbounded when the analyzer does not
+    /// know it.
+    pub(crate) fn variable_bounds(&self, name: &str) -> Bounds {
+        self.variable_bounds
+            .get(name)
+            .copied()
+            .unwrap_or(Bounds::UNBOUNDED)
     }
 
     /// Bounds implied by the declared domains and the affine constraints
