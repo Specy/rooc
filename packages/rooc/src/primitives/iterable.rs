@@ -354,20 +354,56 @@ impl ToLatex for IterableKind {
     }
 }
 
+/// Writes the values as an array literal, the way it is written in a model.
+fn array_literal<T>(values: &[T], element: impl Fn(&T) -> String) -> String {
+    let values = values.iter().map(element).collect::<Vec<_>>().join(", ");
+    format!("[{}]", values)
+}
+
+/// Writes a float so that it reads back as a float: with a fractional part,
+/// since `2` is an integer, and without an exponent, which a literal can not
+/// have.
+fn float_literal(value: f64) -> String {
+    //Display never uses the exponent form, unlike Debug
+    let literal = value.to_string();
+    if value.is_finite() && !literal.contains('.') {
+        format!("{}.0", literal)
+    } else {
+        literal
+    }
+}
+
 impl fmt::Display for IterableKind {
+    /// Prints the array as the literal that declares it, so that a formatted
+    /// model parses back to the same values.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        //TODO should i turn this into a self.to_primitive_set()  and then iterate and stringify?
         let s = match self {
-            IterableKind::Numbers(v) => format!("{:?}", v),
-            IterableKind::Integers(v) => format!("{:?}", v),
-            IterableKind::Anys(v) => format!("{:?}", v),
-            IterableKind::PositiveIntegers(v) => format!("{:?}", v),
-            IterableKind::Strings(v) => format!("{:?}", v),
-            IterableKind::Edges(v) => format!("{:?}", v),
-            IterableKind::Nodes(v) => format!("{:?}", v),
-            IterableKind::Tuples(v) => format!("{:?}", v),
-            IterableKind::Booleans(v) => format!("{:?}", v),
-            IterableKind::Graphs(v) => format!("{:?}", v),
+            IterableKind::Numbers(v) => array_literal(v, |n| float_literal(*n)),
+            IterableKind::Integers(v) => array_literal(v, |n| n.to_string()),
+            IterableKind::PositiveIntegers(v) => array_literal(v, |n| n.to_string()),
+            IterableKind::Booleans(v) => array_literal(v, |b| b.to_string()),
+            IterableKind::Strings(v) => array_literal(v, |s| format!("{:?}", s)),
+            IterableKind::Edges(v) => array_literal(v, |e| e.to_string()),
+            IterableKind::Nodes(v) => array_literal(v, |n| n.to_string()),
+            IterableKind::Tuples(v) => array_literal(v, |t| t.to_string()),
+            IterableKind::Graphs(v) => array_literal(v, |g| g.to_string()),
+            //an array whose values differ in type, such as integers next to
+            //floats or to other arrays
+            IterableKind::Anys(v) => array_literal(v, |value| match value {
+                //a float keeps its fractional part here too, or the value
+                //would come back as an integer
+                Primitive::Number(n) => float_literal(*n),
+                Primitive::Integer(_)
+                | Primitive::PositiveInteger(_)
+                | Primitive::String(_)
+                | Primitive::Iterable(_)
+                | Primitive::Graph(_)
+                | Primitive::GraphEdge(_)
+                | Primitive::GraphNode(_)
+                | Primitive::Tuple(_)
+                | Primitive::Boolean(_)
+                | Primitive::Undefined => value.to_string(),
+            }),
             IterableKind::Iterables(v) => {
                 let result = v
                     .iter()

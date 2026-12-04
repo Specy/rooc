@@ -407,7 +407,7 @@ impl fmt::Display for Primitive {
             Primitive::Graph(g) => g.to_string(),
             Primitive::GraphEdge(e) => e.to_string(),
             Primitive::GraphNode(n) => n.to_string(),
-            Primitive::Tuple(v) => format!("{:?}", v),
+            Primitive::Tuple(v) => v.to_string(),
             Primitive::Boolean(b) => b.to_string(),
             Primitive::Undefined => "undefined".to_string(),
         };

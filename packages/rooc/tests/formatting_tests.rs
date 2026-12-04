@@ -610,4 +610,59 @@ mod formatting_tests {
             compile(&printed);
         }
     }
+
+    /// The values of the `where` constants, by name.
+    fn constants(source: &str) -> Vec<(String, Primitive)> {
+        RoocParser::new(source.to_string())
+            .parse()
+            .unwrap_or_else(|e| panic!("failed to parse:\n{source}\n{e}"))
+            .constants()
+            .iter()
+            .map(|constant| match &constant.value {
+                PreExp::Primitive(value) => (constant.name.value().clone(), value.value().clone()),
+                other => panic!("expected a literal constant, got {other}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+    fn arrays_format_as_the_literals_that_declare_them() {
+        //an array whose values differ in type used to be printed in its debug
+        //form, `[Integer(0), Number(2.5)]`, which is not a model any more
+        let source = "min x\ns.t.\n    x >= t[2] + r[1][0] + f[0]\nwhere\n    let t = [0, 1, 2.5, 4]\n    let f = [2.0, 0.5]\n    let n = [[1, 2.5], [3, 4]]\n    let r = [[1, 2], [3, 4]]\n    let m = [1, \"a\", true, [1, 2.5], [\"b\", \"c\"]]\n    let g = [Graph { A -> [B:2, C], B }, Graph { C }]\n    let e = []\ndefine\n    x as Real";
+        let formatted = RoocParser::new(source.to_string()).format().unwrap();
+        for line in [
+            "    let t = [0, 1, 2.5, 4]",
+            "    let f = [2.0, 0.5]",
+            "    let n = [[1, 2.5], [3, 4]]",
+            "    let m = [1, \"a\", true, [1, 2.5], [\"b\", \"c\"]]",
+            "    let e = []",
+        ] {
+            assert!(
+                formatted
+                    .lines()
+                    .any(|formatted_line| formatted_line == line),
+                "missing `{line}` in:\n{formatted}"
+            );
+        }
+        //the values come back the same, type included: a float stays a float
+        assert_eq!(constants(source), constants(&formatted));
+        assert_same_model(&compile(source), &compile(&formatted), &formatted);
+        let again = RoocParser::new(formatted.clone()).format().unwrap();
+        assert_eq!(again, formatted, "formatting is not stable");
+    }
+
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+    fn floats_format_without_an_exponent() {
+        //a literal has no exponent form, and a whole float keeps its
+        //fractional part or it would come back as an integer
+        let source = "min x\ns.t.\n    x >= 1\nwhere\n    let big = [100000000000000000000000.0, 3.0]\n    let small = [0.00000001, 1.5]\n    let mixed = [1, 100000000000000000000000.0, 7.0]\ndefine\n    x as Real";
+        let formatted = RoocParser::new(source.to_string()).format().unwrap();
+        assert!(formatted.contains("let big = [100000000000000000000000.0, 3.0]"));
+        assert!(formatted.contains("let small = [0.00000001, 1.5]"));
+        assert!(formatted.contains("let mixed = [1, 100000000000000000000000.0, 7.0]"));
+        assert_eq!(constants(source), constants(&formatted));
+    }
 }
