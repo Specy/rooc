@@ -468,7 +468,7 @@ export const pipeDescriptions = {
     [Pipes.SosLoweringPipe]: makePipeDescriptionEntry(
         Pipes.SosLoweringPipe,
         "SOS lowering",
-        "Rewrites the special ordered sets (sos1, sos2) as binary variables and constraints, for solvers that do not support them. The added variables are named $sos_0, $sos_1, ...",
+        "Rewrites the special ordered sets (sos1, sos2) as binary variables and constraints, for solvers that do not support them. The added variables are named $sos_bin_0, $sos_bin_1, ...",
         PipeDataType.LinearModel,
         PipeDataType.LinearModel
     ),

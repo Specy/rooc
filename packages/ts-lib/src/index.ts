@@ -467,7 +467,7 @@ export class LinearModel {
      *
      * The returned model has no sets and the same feasible assignments of the original
      * variables. The new binaries are appended after the original variables, named
-     * `$sos_0`, `$sos_1`, ..., and the new rows are appended after the original rows.
+     * `$sos_bin_0`, `$sos_bin_1`, ..., and the new rows are appended after the original rows.
      * A model without sets is returned unchanged.
      * Fails when a set is malformed, when a member has no finite bounds, or when the
      * bounds of the members show that the model is infeasible.

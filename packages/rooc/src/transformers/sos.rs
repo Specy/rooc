@@ -365,7 +365,7 @@ fn fill_side(declared: f64, inferred: f64, side: Side) -> Option<(f64, f64)> {
 /// # Returns
 /// The model itself when it has no sets, otherwise a model without sets with
 /// the same feasible assignments of the original variables. The new binaries
-/// are appended after the original variables, named `$sos_0`, `$sos_1`, ...
+/// are appended after the original variables, named `$sos_bin_0`, `$sos_bin_1`, ...
 /// (skipping names already in the model), and the new rows are appended
 /// after the original rows, without a name. So the first variables and rows
 /// of the lowered model are the original ones, in the same order.
@@ -384,8 +384,8 @@ fn fill_side(declared: f64, inferred: f64, side: Side) -> Option<(f64, f64)> {
 ///
 /// let lowered = lower_sos(&model).unwrap();
 /// assert!(!lowered.has_sos());
-/// assert_eq!(lowered.variables(), &["x", "y", "$sos_0", "$sos_1"]);
-/// // x <= 4 * $sos_0, y <= 4 * $sos_1, $sos_0 + $sos_1 <= 1
+/// assert_eq!(lowered.variables(), &["x", "y", "$sos_bin_0", "$sos_bin_1"]);
+/// // x <= 4 * $sos_bin_0, y <= 4 * $sos_bin_1, $sos_bin_0 + $sos_bin_1 <= 1
 /// assert_eq!(lowered.constraints().len(), 3);
 /// ```
 pub fn lower_sos(model: &LinearModel) -> Result<Cow<'_, LinearModel>, SolverError> {
@@ -428,7 +428,10 @@ impl FreshNames {
 
     fn next(&mut self) -> String {
         loop {
-            let name = format!("$sos_{}", self.next);
+            // not `$sos_<n>`: a solver that takes the model as an LP file
+            // keeps only the letters of a name and numbers the repeats, which
+            // turned the second variable into `sos2`, a keyword of the format
+            let name = format!("$sos_bin_{}", self.next);
             self.next += 1;
             if !self.taken.contains(&name) {
                 return name;

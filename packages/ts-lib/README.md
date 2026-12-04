@@ -176,7 +176,7 @@ The default solvers (Auto and Microlp) handle the sets natively, and Clarabel
 rejects them. For a solver that does not know them, such as HiGHS through the
 LP format, rewrite them as binary variables and constraints first, with
 `LinearModel.lowerSos()` or the `Pipes.SosLoweringPipe` pipe step. The added
-binaries are named `$sos_0`, `$sos_1`, ... and come after the original
+binaries are named `$sos_bin_0`, `$sos_bin_1`, ... and come after the original
 variables. `LinearModel.getSosConstraints()` lists the sets of a linear model.
 
 ### Hints

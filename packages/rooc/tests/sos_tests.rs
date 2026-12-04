@@ -361,6 +361,28 @@ mod lowering {
     use super::*;
 
     #[test]
+    fn generated_names_do_not_spell_an_lp_keyword() {
+        // lp-solvers writes an LP file and names each column with the letters
+        // of its name, numbering the repeats. `$sos_0`, `$sos_1` became `sos`
+        // and `sos2`, which the LP reader of CBC took for a set section.
+        let model = with_set(continuous_model());
+        let lowered = lower_sos(&model).unwrap();
+        let generated = lowered
+            .variables()
+            .iter()
+            .filter(|name| name.starts_with("$sos_"))
+            .collect::<Vec<_>>();
+        assert!(generated.len() >= 2);
+        for name in generated {
+            let letters = name
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .collect::<String>();
+            assert_ne!(letters, "sos", "{name} would be written as an LP keyword");
+        }
+    }
+
+    #[test]
     fn a_model_without_sets_is_borrowed() {
         let model = continuous_model();
         assert!(matches!(lower_sos(&model).unwrap(), Cow::Borrowed(_)));
@@ -370,9 +392,9 @@ mod lowering {
     fn the_original_model_comes_first() {
         let mut model = LinearModel::new();
         model.add_variable("x", VariableType::Real(-1.0, 2.0));
-        model.add_variable("$sos_0", VariableType::IntegerRange(0, 3));
+        model.add_variable("$sos_bin_0", VariableType::IntegerRange(0, 3));
         model.add_variable("y", VariableType::NonNegativeReal(0.0, 2.0));
-        model.add_variable("$sos_2", VariableType::Real(-3.0, 0.0));
+        model.add_variable("$sos_bin_2", VariableType::Real(-3.0, 0.0));
         model.set_objective(vec![1.0, 2.0, 3.0, 4.0], OptimizationType::Max);
         model.add_named_constraint(vec![1.0, 1.0, 1.0], Comparison::LessOrEqual, 4.0, "cap");
         model.add_constraint(vec![0.0, 1.0, 0.0, -1.0], Comparison::GreaterOrEqual, 1.0);
@@ -383,7 +405,14 @@ mod lowering {
         assert_eq!(
             lowered.variables(),
             &[
-                "x", "$sos_0", "y", "$sos_2", "$sos_1", "$sos_3", "$sos_4", "$sos_5"
+                "x",
+                "$sos_bin_0",
+                "y",
+                "$sos_bin_2",
+                "$sos_bin_1",
+                "$sos_bin_3",
+                "$sos_bin_4",
+                "$sos_bin_5"
             ]
         );
         for name in &lowered.variables()[4..] {
@@ -403,8 +432,8 @@ mod lowering {
             assert_eq!(row.values(), lowered_row.values());
             assert_eq!(row.rhs(), lowered_row.rhs());
         }
-        // x has two link rows, $sos_0 and y one each (their lower bound is
-        // 0), $sos_2 one (its upper bound is 0), and the set one
+        // x has two link rows, $sos_bin_0 and y one each (their lower bound is
+        // 0), $sos_bin_2 one (its upper bound is 0), and the set one
         let added = &lowered.constraints()[original.len()..];
         assert_eq!(added.len(), 6);
         assert!(added.iter().all(|row| row.name().is_empty()));
@@ -814,7 +843,7 @@ mod microlp {
                 .map(|assignment| assignment.name.as_str())
                 .collect::<Vec<_>>();
             assert_eq!(names, ["x", "y", "z"]);
-            assert!(solution.var_value("$sos_0").is_none());
+            assert!(solution.var_value("$sos_bin_0").is_none());
             assert_eq!(solution.constraints().keys().collect::<Vec<_>>(), ["total"]);
         }
         assert_invalid(solve_milp_lp_problem(&with_malformed_set(
@@ -1118,7 +1147,7 @@ mod good_lp_backends {
             .into_solution()
             .expect("an unlimited solve must produce a solution");
         assert!((solution.objective_value() - 4.0).abs() < 1e-6);
-        assert!(solution.var_value("$sos_0").is_none());
+        assert!(solution.var_value("$sos_bin_0").is_none());
         assert!((solution.constraint_value("total").unwrap() - 4.0).abs() < 1e-6);
 
         let solution = solver
@@ -1175,11 +1204,11 @@ mod good_lp_backends {
             .unwrap();
         assert!((solution.value() - 4.0).abs() < 1e-6);
         let result = rooc::Highs::new()
-            .with_initial_solution([("$sos_0", 1.0)])
+            .with_initial_solution([("$sos_bin_0", 1.0)])
             .solve(&with_set(continuous_model()));
         assert!(matches!(
             result,
-            Err(SolverError::Other(message)) if message.contains("$sos_0")
+            Err(SolverError::Other(message)) if message.contains("$sos_bin_0")
         ));
     }
 
