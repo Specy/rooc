@@ -2,7 +2,7 @@ use std::vec;
 
 use pest::iterators::{Pair, Pairs};
 
-use crate::math::{Comparison, OptimizationType, PreVariableType};
+use crate::math::{Comparison, OptimizationType, PreVariableType, SosKind};
 use crate::parser::domain_declaration::{Variable, VariablesDomainDeclaration};
 use crate::parser::il::IterableSet;
 use crate::parser::il::PreExp;
@@ -10,6 +10,7 @@ use crate::parser::il::{AddressableAccess, CompoundVariable, PreConstraint, PreO
 use crate::parser::il::{
     BlockFunction, BlockFunctionKind, BlockScopedFunction, BlockScopedFunctionKind,
 };
+use crate::parser::il::{PreSosConstraint, PreSosMembers};
 use crate::parser::iterable_utils::flatten_primitive_array_values;
 use crate::parser::model_transformer::VariableKind;
 use crate::parser::pre_model::Rule;
@@ -356,16 +357,93 @@ pub fn parse_graph_edge(edge: &Pair<Rule>, from: &str) -> Result<GraphEdge, Comp
     }
 }
 
+/// Parses the statements of the `s.t.` section, returning the constraints and
+/// the special ordered sets separately, each in source order.
 pub fn parse_constraint_list(
     constraint_list: &Pair<Rule>,
-) -> Result<Vec<PreConstraint>, CompilationError> {
+) -> Result<(Vec<PreConstraint>, Vec<PreSosConstraint>), CompilationError> {
     match constraint_list.as_rule() {
-        Rule::constraint_list => constraint_list
-            .clone()
-            .into_inner()
-            .map(|c| parse_constraint(&c))
-            .collect(),
+        Rule::constraint_list => {
+            let mut constraints = Vec::new();
+            let mut sets = Vec::new();
+            for item in constraint_list.clone().into_inner() {
+                match item.as_rule() {
+                    Rule::sos_constraint => sets.push(parse_sos_constraint(&item)?),
+                    Rule::constraint => constraints.push(parse_constraint(&item)?),
+                    _ => return err_unexpected_token!("Expected constraint but got: {}", item),
+                }
+            }
+            Ok((constraints, sets))
+        }
         _ => err_unexpected_token!("Expected constraint list but got: {}", constraint_list),
+    }
+}
+
+/// Parses the optional `name:` in front of a constraint or a set.
+fn parse_constraint_name(
+    name: Option<Pair<Rule>>,
+) -> Result<Option<Spanned<Variable>>, CompilationError> {
+    match name {
+        Some(v) => {
+            let first = v.clone().into_inner().next();
+            match first {
+                Some(first) => Ok(Some(parse_variable(&first)?)),
+                None => err_unexpected_token!("Expected variable but got: {}", v),
+            }
+        }
+        None => Ok(None),
+    }
+}
+
+/// Parses a special ordered set, either a list of members or a scoped
+/// template, with an optional trailing iteration.
+pub fn parse_sos_constraint(set: &Pair<Rule>) -> Result<PreSosConstraint, CompilationError> {
+    match set.as_rule() {
+        Rule::sos_constraint => {
+            let inner = set.clone().into_inner();
+            let name = parse_constraint_name(inner.find_first_tagged("sos_name"))?;
+            let kind = match inner.find_first_tagged("sos_kind") {
+                Some(kind) => match kind.as_str().parse::<SosKind>() {
+                    Ok(kind) => kind,
+                    Err(_) => {
+                        return err_unexpected_token!(
+                            "Unknown special ordered set \"{}\", expected one of \"sos1, sos2\"",
+                            kind
+                        );
+                    }
+                },
+                None => return bail_missing_token!("Missing special ordered set kind", set),
+            };
+            let members = match (
+                inner.find_first_tagged("sos_members"),
+                inner.find_first_tagged("sos_range"),
+                inner.find_first_tagged("sos_template"),
+            ) {
+                (Some(members), None, None) => {
+                    let members: Result<Vec<PreExp>, CompilationError> =
+                        members.into_inner().map(parse_exp).collect();
+                    PreSosMembers::List(members?)
+                }
+                (None, None, None) => PreSosMembers::List(vec![]),
+                (None, Some(range), Some(template)) => PreSosMembers::Scoped {
+                    iteration: parse_set_iterator_list(&range.into_inner())?,
+                    template: parse_exp(template)?,
+                },
+                _ => return bail_missing_token!("Missing special ordered set members", set),
+            };
+            let iteration = match inner.find_first_tagged("sos_iteration") {
+                Some(iteration) => parse_set_iterator_list(&iteration.into_inner())?,
+                None => vec![],
+            };
+            Ok(PreSosConstraint::new(
+                name,
+                kind,
+                members,
+                iteration,
+                InputSpan::from_pair(set),
+            ))
+        }
+        _ => err_unexpected_token!("Expected special ordered set but got: {}", set),
     }
 }
 
@@ -373,17 +451,7 @@ pub fn parse_constraint(constraint: &Pair<Rule>) -> Result<PreConstraint, Compil
     match constraint.as_rule() {
         Rule::constraint => {
             let inner = constraint.clone().into_inner();
-            let name = inner.find_first_tagged("constraint_name");
-            let name = match name {
-                Some(v) => {
-                    let first = v.clone().into_inner().next();
-                    if first.is_none() {
-                        return err_unexpected_token!("Expected variable but got: {}", v);
-                    }
-                    Some(parse_variable(&first.unwrap())?)
-                }
-                None => None,
-            };
+            let name = parse_constraint_name(inner.find_first_tagged("constraint_name"))?;
             let lhs = inner.find_first_tagged("constraint_lhs");
             let relation = inner.find_first_tagged("constraint_relation");
             let rhs = inner.find_first_tagged("constraint_rhs");

@@ -1070,6 +1070,10 @@ define
             "max abs { x - y } + min { x, y }\ns.t.\n    cap: x + y <= 10\ndefine\n    x, y as NonNegativeReal(0, 8)",
             "min max { x, y }\ns.t.\n    lower: x + y >= 4\ndefine\n    x, y as NonNegativeReal(0, 9)",
             "max x_A + x_B + x_C\ns.t.\n    !x_u or !x_v for (u, v) in edges(G)\nwhere\n    let G = Graph { A -> [ B ], B -> [ A, C ], C -> [ B ] }\ndefine\n    x_v as Boolean for v in nodes(G)",
+            //the optimum depends on the sets: without the sos2 the lambdas
+            //mix the first and third breakpoints, without the sos1 both a
+            //and b are taken
+            "min sum(i in 0..len(t)) { f[i] * l_i } - a - 2 * b\ns.t.\n    sum(i in 0..len(t)) { l_i } = 1\n    sum(i in 0..len(t)) { t[i] * l_i } = 1.5\n    pw: sos2(i in 0..len(t)) { t[i] * l_i }\n    sos1 { a, b }\nwhere\n    let t = [0.0, 1.0, 2.0, 3.0]\n    let f = [0.0, 3.0, 1.0, 4.0]\ndefine\n    l_i as NonNegativeReal(0, 1) for i in 0..len(t)\n    a, b as NonNegativeReal(0, 1)",
         ] {
             let first = compile(source)
                 .unwrap_or_else(|error| panic!("failed to compile source: {error:?}\n{source}"));

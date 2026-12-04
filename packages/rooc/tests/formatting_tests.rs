@@ -542,9 +542,14 @@ mod formatting_tests {
                 "constraint changed meaning:\n{shown}"
             );
         }
+        assert_eq!(
+            first.sos_constraints(),
+            second.sos_constraints(),
+            "special ordered sets changed:\n{shown}"
+        );
     }
 
-    const MODELS: [&str; 7] = [
+    const MODELS: [&str; 9] = [
         //diet problem
         "min sum((cost, i) in enumerate(C)) { cost * x_i }\ns.t.\n    min_{nutrient[j]}: sum(i in 0..f) { a[i][j] * x_i } >= Nmin[j] for j in 0..len(Nmin)\n    max_{nutrient[j]}: sum(i in 0..f) { a[i][j] * x_i } <= Nmax[j] for j in 0..len(Nmax)\nwhere\n    let C = [1.5, 0.5, 2.0]\n    let nutrient = [\"protein\", \"carbs\", \"fats\"]\n    let Nmin = [50, 200, 0]\n    let Nmax = [150, 300, 70]\n    let a = [[30, 0, 5], [2, 45, 0], [2, 15, 20]]\n    let f = len(a)\ndefine\n    x_i as NonNegativeReal(1, 5) for i in 0..3",
         //dominating set, in logic form
@@ -559,6 +564,10 @@ mod formatting_tests {
         "max sum(i in 0..2, j in 0..2) { x_i_j } - sum(i in 0..2) { sum(j in 0..2) { y_i_j - x_i_j } }\ns.t.\n    prod(i in 0..2) { 2 - k } * sum(j in 0..2) { x_0_j - y_0_j } <= 10\nwhere\n    let k = 0.5\ndefine\n    x_i_j, y_i_j as NonNegativeReal for i in 0..2, j in 0..2",
         //satisfaction problem
         "solve\ns.t.\n    a implies (b iff not c)\n    (a implies b) iff c\n    all(i in 0..3) { x_i or a }\ndefine\n    a, b, c as Boolean\n    x_i as Boolean for i in 0..3",
+        //piecewise linear function through a type 2 set, sets between constraints
+        "min y\ns.t.\n    sum(i in 0..len(t)) { l_i } = 1\n    pw: sos2(i in 0..len(t)) { t[i] * l_i }\n    x = sum(i in 0..len(t)) { t[i] * l_i }\n    sos1 { a, b, c }\n    y = sum(i in 0..len(t)) { f[i] * l_i }\nwhere\n    let t = [0.5, 1.5, 2.5, 4.5]\n    let f = [3, 1, 2, 0]\ndefine\n    l_i as NonNegativeReal for i in 0..len(t)\n    x, y as Real\n    a, b, c as Boolean",
+        //one set per row, explicit weights including zero and negative ones
+        "min sum(i in 0..2, j in 0..3) { x_i_j }\ns.t.\n    pick_i: sos1 { x_i_0, x_i_1, x_i_2 } for i in 0..2\n    sos2 { 0 * x_0_0, 2.5 * x_0_1, -1 * x_0_2 }\n    sos2(j in 0..3) { x_k_j } for k in 0..2\n    sum(i in 0..2, j in 0..3) { x_i_j } >= 1\ndefine\n    x_i_j as NonNegativeReal(0, 1) for i in 0..2, j in 0..3",
     ];
 
     #[test]

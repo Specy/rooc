@@ -2,8 +2,10 @@ use crate::math::{BinOp, UnOp};
 use crate::math::{Comparison, OptimizationType, VariableType};
 use crate::parser::model_transformer::DomainVariable;
 use crate::parser::model_transformer::{Constraint, Exp, Model};
+use crate::solvers::SolverError;
 use crate::transformers::bounds::{BoundsAnalyzer, is_affine};
 use crate::transformers::linear_model::{LinearConstraint, LinearModel};
+use crate::transformers::sos::sos_member_bounds;
 use crate::utils::{InputSpan, fold_balanced};
 use indexmap::{IndexMap, IndexSet};
 use std::collections::VecDeque;
@@ -1573,7 +1575,9 @@ impl Linearizer {
     /// # Returns
     /// * `Ok(LinearModel)` - The linearized model
     /// * `Err(LinearizationError)` - If linearization fails
-    pub fn linearize(model: Model) -> Result<LinearModel, LinearizationError> {
+    pub fn linearize(mut model: Model) -> Result<LinearModel, LinearizationError> {
+        // the sets are not part of the components, they pass through as they are
+        let sos_constraints = model.take_sos_constraints();
         let (objective, constraints, domain) = model.into_components();
         let mut context = Linearizer::new_from(constraints, domain);
         let objective_type = objective.objective_type.clone();
@@ -1661,14 +1665,72 @@ impl Linearizer {
             .collect();
         let objective_coeffs = extract_coeffs(&linearized_objective.current_vars, &vars_indexes);
         let objective_offset = linearized_objective.current_rhs;
-        Ok(LinearModel::new_from_parts(
+        let mut linear_model = LinearModel::new_from_parts(
             objective_coeffs,
             objective_type,
             objective_offset,
             linear_constraints,
             vars,
             domain,
-        ))
+        );
+        for (position, set) in sos_constraints.into_iter().enumerate() {
+            let (name, kind, members) = set.into_parts();
+            let mut indexed_members = Vec::with_capacity(members.len());
+            for (variable, weight) in members {
+                // unlike a term of a row, a member that the model does not
+                // know can not be skipped: the set would lose it silently
+                let Some(index) = vars_indexes.get(&variable) else {
+                    let set = if name.is_empty() {
+                        format!("#{}", position + 1)
+                    } else {
+                        name
+                    };
+                    return Err(LinearizationError::InvalidSpecialOrderedSet {
+                        set,
+                        reason: format!("the variable \"{}\" is not declared", variable),
+                    });
+                };
+                indexed_members.push((*index, weight));
+            }
+            linear_model.add_named_sos(kind, indexed_members, &name);
+        }
+        // every solver needs the members of a set to be bounded, and they
+        // run this same check on the linear model: a model that passes here
+        // can not fail it later
+        check_sos(sos_member_bounds(&linear_model).map(|_| ()))?;
+        Ok(linear_model)
+    }
+}
+
+/// Turns the outcome of a check on the special ordered sets of the linear
+/// model into a linearization outcome. An infeasible model is not an error
+/// here: it is well formed, and it is the solver that reports it.
+fn check_sos(outcome: Result<(), SolverError>) -> Result<(), LinearizationError> {
+    let Err(error) = outcome else {
+        return Ok(());
+    };
+    match error {
+        SolverError::Infeasible => Ok(()),
+        SolverError::InvalidSpecialOrderedSet { set, reason } => {
+            Err(LinearizationError::InvalidSpecialOrderedSet { set, reason })
+        }
+        SolverError::UnboundedSosMember { set, variables } => {
+            Err(LinearizationError::UnboundedSosMember { set, variables })
+        }
+        // the checks on the sets return none of these
+        SolverError::InvalidDomain { .. }
+        | SolverError::TooLarge { .. }
+        | SolverError::DidNotSolve
+        | SolverError::Unbounded
+        | SolverError::Other(_)
+        | SolverError::UnimplementedOptimizationType { .. }
+        | SolverError::UnavailableComparison { .. }
+        | SolverError::UnsupportedSpecialOrderedSets { .. } => {
+            Err(LinearizationError::InvalidSpecialOrderedSet {
+                set: String::new(),
+                reason: error.to_string(),
+            })
+        }
     }
 }
 
@@ -1698,6 +1760,18 @@ pub enum LinearizationError {
         requirement: &'static str,
         lower: f64,
         upper: f64,
+        variables: Vec<String>,
+    },
+    /// A special ordered set that no solver could take: a variable that is
+    /// not declared, or repeated, or weights that do not order the set.
+    InvalidSpecialOrderedSet {
+        set: String,
+        reason: String,
+    },
+    /// Members of a special ordered set without finite bounds, neither
+    /// declared nor implied by the constraints. Every solver needs them.
+    UnboundedSosMember {
+        set: String,
         variables: Vec<String>,
     },
 }
@@ -1745,6 +1819,19 @@ impl Display for LinearizationError {
                      Variables without finite bounds: {}. Declare finite bounds or add \
                      constraints from which finite bounds can be inferred",
                     expression, requirement, lower, upper, variables
+                )
+            }
+            LinearizationError::InvalidSpecialOrderedSet { set, reason } => {
+                write!(f, "The special ordered set {} is invalid: {}", set, reason)
+            }
+            LinearizationError::UnboundedSosMember { set, variables } => {
+                write!(
+                    f,
+                    "The members of the special ordered set {} need finite bounds, either \
+                     declared or implied by the constraints, but {} {} unbounded",
+                    set,
+                    variables.join(", "),
+                    if variables.len() == 1 { "is" } else { "are" }
                 )
             }
         }

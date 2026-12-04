@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::fmt::Debug;
 
 use crate::math::PreVariableType;
-use crate::parser::il::{PreConstraint, PreObjective};
+use crate::parser::il::{PreConstraint, PreObjective, PreSosConstraint};
 use crate::parser::model_transformer::TransformError;
 use crate::parser::model_transformer::assert_no_duplicates_in_domain;
 use crate::parser::model_transformer::{Model, transform_parsed_problem};
@@ -44,6 +44,9 @@ pub struct PreModel {
     objective: PreObjective,
     /// List of constraints that must be satisfied
     constraints: Vec<PreConstraint>,
+    /// Special ordered sets, kept apart from the constraints so that their
+    /// shape stays the same
+    sos_constraints: Vec<PreSosConstraint>,
     /// Constant declarations
     constants: Vec<Constant>,
     /// Domain declarations for variables
@@ -57,12 +60,77 @@ const IPreProblem: &'static str = r#"
 export type SerializedPreModel = {
     objective: SerializedPreObjective,
     constraints: SerializedPreConstraint[],
+    sos_constraints: SerializedPreSosConstraint[],
     constants: SerializedConstant[],
     domains: SerializedVariablesDomainDeclaration[],
 }
 "#;
 
+/// A statement of the `s.t.` section: a constraint or a special ordered set.
+#[derive(Debug, Clone, Copy)]
+pub enum PreStatement<'a> {
+    /// A constraint, possibly a bare logic assertion
+    Constraint(&'a PreConstraint),
+    /// A special ordered set
+    Sos(&'a PreSosConstraint),
+}
+
+impl PreStatement<'_> {
+    /// The source location of the statement.
+    pub fn span(&self) -> &InputSpan {
+        match self {
+            PreStatement::Constraint(constraint) => &constraint.span,
+            PreStatement::Sos(set) => &set.span,
+        }
+    }
+}
+
+impl TypeCheckable for PreStatement<'_> {
+    fn type_check(
+        &self,
+        context: &mut TypeCheckerContext,
+        fn_context: &FunctionContext,
+    ) -> Result<(), TransformError> {
+        match self {
+            PreStatement::Constraint(constraint) => constraint.type_check(context, fn_context),
+            PreStatement::Sos(set) => set.type_check(context, fn_context),
+        }
+    }
+    fn populate_token_type_map(
+        &self,
+        context: &mut TypeCheckerContext,
+        fn_context: &FunctionContext,
+    ) {
+        match self {
+            PreStatement::Constraint(constraint) => {
+                constraint.populate_token_type_map(context, fn_context)
+            }
+            PreStatement::Sos(set) => set.populate_token_type_map(context, fn_context),
+        }
+    }
+}
+
+impl ToLatex for PreStatement<'_> {
+    fn to_latex(&self) -> String {
+        match self {
+            PreStatement::Constraint(constraint) => constraint.to_latex(),
+            PreStatement::Sos(set) => set.to_latex(),
+        }
+    }
+}
+
+impl fmt::Display for PreStatement<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PreStatement::Constraint(constraint) => fmt::Display::fmt(constraint, f),
+            PreStatement::Sos(set) => fmt::Display::fmt(set, f),
+        }
+    }
+}
+
 impl PreModel {
+    /// Creates a model without special ordered sets, see
+    /// [`PreModel::with_sos_constraints`] to add them.
     pub fn new(
         objective: PreObjective,
         constraint: Vec<PreConstraint>,
@@ -73,13 +141,22 @@ impl PreModel {
         Self {
             objective,
             constraints: constraint,
+            sos_constraints: Vec::new(),
             constants,
             domains,
             source,
         }
     }
 
-    /// Decomposes the model into its constituent parts
+    /// Replaces the special ordered sets of the model.
+    pub fn with_sos_constraints(mut self, sos_constraints: Vec<PreSosConstraint>) -> Self {
+        self.sos_constraints = sos_constraints;
+        self
+    }
+
+    /// Decomposes the model into its constituent parts. The special ordered
+    /// sets are not part of the tuple, read them with
+    /// [`PreModel::sos_constraints`] first.
     pub fn into_parts(
         self,
     ) -> (
@@ -103,6 +180,32 @@ impl PreModel {
     }
     pub fn constraints(&self) -> &Vec<PreConstraint> {
         &self.constraints
+    }
+    /// The special ordered sets, in source order.
+    pub fn sos_constraints(&self) -> &Vec<PreSosConstraint> {
+        &self.sos_constraints
+    }
+    /// The constraints and the special ordered sets merged in source order.
+    ///
+    /// Each list keeps its own order and the two are interleaved by the start
+    /// of their spans, a constraint going first on a tie. Every pass over the
+    /// `s.t.` section goes through this, so none of them can drop a set and
+    /// the formatter keeps the lines where the user wrote them.
+    pub fn statements(&self) -> impl Iterator<Item = PreStatement<'_>> {
+        let mut constraints = self.constraints.iter().peekable();
+        let mut sets = self.sos_constraints.iter().peekable();
+        core::iter::from_fn(move || match (constraints.peek(), sets.peek()) {
+            (Some(constraint), Some(set)) => {
+                if set.span.start < constraint.span.start {
+                    sets.next().map(PreStatement::Sos)
+                } else {
+                    constraints.next().map(PreStatement::Constraint)
+                }
+            }
+            (Some(_), None) => constraints.next().map(PreStatement::Constraint),
+            (None, Some(_)) => sets.next().map(PreStatement::Sos),
+            (None, None) => None,
+        })
     }
     pub fn constants(&self) -> &Vec<Constant> {
         &self.constants
@@ -216,8 +319,8 @@ impl TypeCheckable for PreModel {
         for domain in &self.domains {
             domain.type_check(context, fn_context)?;
         }
-        for cond in &self.constraints {
-            cond.type_check(context, fn_context)?;
+        for statement in self.statements() {
+            statement.type_check(context, fn_context)?;
         }
         Ok(())
     }
@@ -230,8 +333,8 @@ impl TypeCheckable for PreModel {
         for domain in &self.domains {
             domain.populate_token_type_map(context, fn_context);
         }
-        for cond in &self.constraints {
-            cond.populate_token_type_map(context, fn_context);
+        for statement in self.statements() {
+            statement.populate_token_type_map(context, fn_context);
         }
     }
 }
@@ -241,9 +344,8 @@ impl ToLatex for PreModel {
         let mut s = self.objective.to_latex();
         s.push_str("\\\\\n{s.t.}\\\\\n");
         let constraints = self
-            .constraints
-            .iter()
-            .map(|cond| format!("    \\quad {} \\quad", cond.to_latex()))
+            .statements()
+            .map(|statement| format!("    \\quad {} \\quad", statement.to_latex()))
             .collect::<Vec<_>>()
             .join("\\\\\n");
         s.push_str(format!("\n\\begin{{align}}\n{}\n\\end{{align}}", constraints).as_str());
@@ -388,8 +490,8 @@ impl fmt::Display for PreModel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut s = self.objective.to_string();
         s.push_str("\ns.t.\n");
-        for cond in &self.constraints {
-            s.push_str(&format!("    {}\n", cond));
+        for statement in self.statements() {
+            s.push_str(&format!("    {}\n", statement));
         }
         if !self.constants.is_empty() {
             s.push_str("where\n");
@@ -469,13 +571,17 @@ fn parse_problem(problem: Pair<Rule>, source: &str) -> Result<PreModel, Compilat
         .find_first_tagged("define")
         .map(parse_domains_declaration);
     match (objective, constraints) {
-        (Some(obj), Some(cond)) => Ok(PreModel::new(
-            obj?,
-            cond?,
-            consts.unwrap_or(Ok(Vec::new()))?,
-            domain.unwrap_or(Ok(Vec::new()))?,
-            Some(source.to_owned()),
-        )),
+        (Some(obj), Some(statements)) => {
+            let (constraints, sets) = statements?;
+            Ok(PreModel::new(
+                obj?,
+                constraints,
+                consts.unwrap_or(Ok(Vec::new()))?,
+                domain.unwrap_or(Ok(Vec::new()))?,
+                Some(source.to_owned()),
+            )
+            .with_sos_constraints(sets))
+        }
         _ => bail_missing_token!("Objective and constraints are required", problem),
     }
 }
