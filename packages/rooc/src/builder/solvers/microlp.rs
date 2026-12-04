@@ -9,6 +9,10 @@ use std::time::Duration;
 
 /// The MicroLP mixed-integer solver, with optional MIP gap, time limit, and
 /// node limit.
+///
+/// Special ordered sets are passed to MicroLP natively, see
+/// [`solve_milp_lp_problem`](crate::solve_milp_lp_problem). A model with sets
+/// is solved with branch and bound, so it has no duals.
 #[derive(Debug, Clone, Default)]
 pub struct Microlp {
     mip_gap: Option<f64>,
@@ -37,8 +41,8 @@ impl Microlp {
     /// Sets the maximum number of branch-and-bound nodes to explore.
     ///
     /// A deterministic alternative to [`Microlp::with_time_limit`]. It has no
-    /// effect on a model without integer or boolean variables, which is solved
-    /// without branching.
+    /// effect on a model without integer or boolean variables and without
+    /// special ordered sets, which is solved without branching.
     pub fn with_node_limit(mut self, limit: u64) -> Self {
         self.node_limit = Some(limit);
         self

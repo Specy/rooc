@@ -507,12 +507,18 @@ mod microlp {
                 other => panic!("unexpected comparison {other:?}"),
             }
         });
-        let sets = model.sos_constraints().iter().all(|set| {
+        in_domain && rows && respects_sets(model, values, 0.0)
+    }
+
+    /// Whether the assignment respects the sets of the model, a value
+    /// counting as zero within `zero` of it.
+    fn respects_sets(model: &LinearModel, values: &[f64], zero: f64) -> bool {
+        model.sos_constraints().iter().all(|set| {
             let nonzero = set
                 .ordered_members()
                 .iter()
                 .enumerate()
-                .filter(|(_, (index, _))| values[*index] != 0.0)
+                .filter(|(_, (index, _))| values[*index].abs() > zero)
                 .map(|(position, _)| position)
                 .collect::<Vec<_>>();
             match set.kind() {
@@ -521,8 +527,7 @@ mod microlp {
                     nonzero.len() <= 1 || (nonzero.len() == 2 && nonzero[1] == nonzero[0] + 1)
                 }
             }
-        });
-        in_domain && rows && sets
+        })
     }
 
     /// Whether the model has a solution with its first variables fixed to
@@ -545,7 +550,7 @@ mod microlp {
         }
     }
 
-    fn assignments(grid: &[&[f64]]) -> Vec<Vec<f64>> {
+    fn assignments(grid: &[Vec<f64>]) -> Vec<Vec<f64>> {
         grid.iter().fold(vec![vec![]], |partial, values| {
             partial
                 .iter()
@@ -562,7 +567,7 @@ mod microlp {
 
     /// Every assignment of the grid is feasible for the lowered model exactly
     /// when it satisfies the model with its sets.
-    fn assert_lowering_matches(model: &LinearModel, grid: &[&[f64]]) {
+    fn assert_lowering_matches(Case { model, grid }: &Case) {
         assert_eq!(grid.len(), model.variables().len());
         let lowered = lower_sos(model).unwrap().into_owned();
         assert!(!lowered.has_sos());
@@ -581,6 +586,19 @@ mod microlp {
         assert!(feasible > 0 && feasible < assignments.len(), "{feasible}");
     }
 
+    /// A model with sets, and for each of its variables the values to try.
+    struct Case {
+        model: LinearModel,
+        grid: Vec<Vec<f64>>,
+    }
+
+    fn case(model: LinearModel, grid: &[&[f64]]) -> Case {
+        Case {
+            model,
+            grid: grid.iter().map(|values| values.to_vec()).collect(),
+        }
+    }
+
     fn integer_model(ranges: &[(i32, i32)]) -> LinearModel {
         let mut model = LinearModel::new();
         for (i, (lower, upper)) in ranges.iter().enumerate() {
@@ -592,50 +610,45 @@ mod microlp {
     const SMALL: &[f64] = &[-1.0, 0.0, 1.0, 2.0];
     const TERNARY: &[f64] = &[-1.0, 0.0, 1.0];
     const BINARY: &[f64] = &[0.0, 1.0];
+    const TO_TWO: &[f64] = &[0.0, 1.0, 2.0];
 
-    #[test]
-    fn sos1_with_mixed_signs() {
+    fn sos1_with_mixed_signs() -> Case {
         let mut model = integer_model(&[(-1, 2), (-1, 2), (-1, 2)]);
         model.add_sos1([(0, 1.0), (1, 2.0), (2, 3.0)]);
-        assert_lowering_matches(&model, &[SMALL, SMALL, SMALL]);
+        case(model, &[SMALL, SMALL, SMALL])
     }
 
-    #[test]
-    fn sos2_with_mixed_signs() {
+    fn sos2_with_mixed_signs() -> Case {
         let mut model = integer_model(&[(-1, 1), (-1, 1), (-1, 1), (-1, 1)]);
         model.add_sos2([(0, 1.0), (1, 2.0), (2, 3.0), (3, 4.0)]);
-        assert_lowering_matches(&model, &[TERNARY, TERNARY, TERNARY, TERNARY]);
+        case(model, &[TERNARY, TERNARY, TERNARY, TERNARY])
     }
 
-    #[test]
-    fn bounds_that_exclude_zero() {
-        // v0 is never zero, so the others must be
+    /// v0 is never zero, so the others must be.
+    fn sos1_member_that_is_never_zero() -> Case {
         let mut model = integer_model(&[(1, 2), (-1, 1)]);
         model.add_variable("r", VariableType::Real(-2.0, 0.5));
         model.add_sos1([(0, 1.0), (1, 2.0), (2, 3.0)]);
-        assert_lowering_matches(
-            &model,
-            &[&[0.0, 1.0, 2.0], TERNARY, &[-2.0, -1.0, 0.0, 0.5]],
-        );
-
-        // v1 is never zero, so only its neighbours may be nonzero
-        let mut model = integer_model(&[(0, 1), (-2, -1), (0, 1), (0, 1)]);
-        model.add_sos2([(0, 1.0), (1, 2.0), (2, 3.0), (3, 4.0)]);
-        assert_lowering_matches(&model, &[BINARY, &[-2.0, -1.0, 0.0], BINARY, BINARY]);
+        case(model, &[TO_TWO, TERNARY, &[-2.0, -1.0, 0.0, 0.5]])
     }
 
-    #[test]
-    fn negative_ranges() {
+    /// v1 is never zero, so only its neighbours may be nonzero.
+    fn sos2_member_that_is_never_zero() -> Case {
+        let mut model = integer_model(&[(0, 1), (-2, -1), (0, 1), (0, 1)]);
+        model.add_sos2([(0, 1.0), (1, 2.0), (2, 3.0), (3, 4.0)]);
+        case(model, &[BINARY, &[-2.0, -1.0, 0.0], BINARY, BINARY])
+    }
+
+    fn negative_ranges() -> Case {
         let mut model = integer_model(&[(-2, 0), (-2, 0), (-2, 0)]);
         model.add_variable("r", VariableType::Real(-1.5, 0.0));
         model.add_sos1([(0, 1.0), (1, 2.0), (3, 3.0)]);
         model.add_sos2([(0, 1.0), (1, 2.0), (2, 3.0), (3, 4.0)]);
         let range = &[-2.0, -1.0, 0.0][..];
-        assert_lowering_matches(&model, &[range, range, range, &[-1.5, -0.5, 0.0]]);
+        case(model, &[range, range, range, &[-1.5, -0.5, 0.0]])
     }
 
-    #[test]
-    fn binary_members() {
+    fn binary_members() -> Case {
         let mut model = LinearModel::new();
         model.add_variable("a", VariableType::Boolean);
         model.add_variable("b", VariableType::Boolean);
@@ -644,72 +657,141 @@ mod microlp {
         model.add_sos1([(0, 1.0), (1, 2.0), (2, 3.0)]);
         model.add_sos1([(0, 1.0), (3, 2.0)]);
         model.add_sos2([(1, 1.0), (2, 2.0), (3, 3.0)]);
-        assert_lowering_matches(&model, &[BINARY, BINARY, BINARY, &[0.0, 1.0, 3.0]]);
+        case(model, &[BINARY, BINARY, BINARY, &[0.0, 1.0, 3.0]])
     }
 
-    #[test]
-    fn continuous_members() {
+    /// x is bounded by its domain, y and z only by rows.
+    fn continuous_model_with_row_bounds() -> LinearModel {
         let mut model = LinearModel::new();
         model.add_variable("x", VariableType::Real(-1.5, 2.5));
         model.add_variable("y", VariableType::non_negative_real());
         model.add_variable("z", UNBOUNDED);
-        // y <= 3 and -2 <= z <= 1 only come from rows
+        // y <= 3 and -2 <= z <= 1
         model.add_constraint(vec![0.0, 1.0], Comparison::LessOrEqual, 3.0);
         model.add_constraint(vec![0.0, 0.0, 1.0], Comparison::LessOrEqual, 1.0);
         model.add_constraint(vec![0.0, 0.0, 1.0], Comparison::GreaterOrEqual, -2.0);
-        model.add_sos1([(0, 1.0), (1, 2.0), (2, 3.0)]);
-        let x = &[-1.5, -0.25, 0.0, 1.0, 2.5][..];
-        let y = &[0.0, 0.5, 3.0, 3.5][..];
-        let z = &[-2.0, -0.75, 0.0, 1.0][..];
-        assert_lowering_matches(&model, &[x, y, z]);
-
-        let mut model = model.clone();
-        model.set_sos_constraints(vec![]);
-        model.add_variable("w", VariableType::Real(0.0, 0.5));
-        model.add_sos2([(0, 1.0), (1, 2.0), (2, 3.0), (3, 4.0)]);
-        assert_lowering_matches(&model, &[x, y, z, &[0.0, 0.25]]);
+        model
     }
 
-    #[test]
-    fn overlapping_sets() {
+    const X: &[f64] = &[-1.5, -0.25, 0.0, 1.0, 2.5];
+    const Y: &[f64] = &[0.0, 0.5, 3.0, 3.5];
+    const Z: &[f64] = &[-2.0, -0.75, 0.0, 1.0];
+
+    fn sos1_continuous_members() -> Case {
+        let mut model = continuous_model_with_row_bounds();
+        model.add_sos1([(0, 1.0), (1, 2.0), (2, 3.0)]);
+        case(model, &[X, Y, Z])
+    }
+
+    fn sos2_continuous_members() -> Case {
+        let mut model = continuous_model_with_row_bounds();
+        model.add_variable("w", VariableType::Real(0.0, 0.5));
+        model.add_sos2([(0, 1.0), (1, 2.0), (2, 3.0), (3, 4.0)]);
+        case(model, &[X, Y, Z, &[0.0, 0.25]])
+    }
+
+    fn overlapping_sets() -> Case {
         let mut model = integer_model(&[(-1, 1), (-1, 1), (0, 1), (0, 2)]);
         model.add_sos1([(0, 1.0), (1, 2.0)]);
         model.add_sos1([(1, 1.0), (2, 2.0)]);
         model.add_sos2([(0, 1.0), (1, 2.0), (2, 3.0), (3, 4.0)]);
         // and a row, so that the sets are not the only constraint
         model.add_constraint(vec![1.0, 1.0, 1.0, 1.0], Comparison::GreaterOrEqual, 1.0);
-        assert_lowering_matches(&model, &[TERNARY, TERNARY, BINARY, &[0.0, 1.0, 2.0]]);
+        case(model, &[TERNARY, TERNARY, BINARY, TO_TWO])
     }
 
-    #[test]
-    fn sets_of_one_two_and_three_members() {
+    fn sets_of_one_two_and_three_members() -> Case {
         let mut model = integer_model(&[(0, 2), (0, 2), (0, 2), (0, 2)]);
         model.add_sos1([(0, 1.0)]);
         model.add_sos2([(0, 1.0), (1, 2.0)]);
         model.add_sos2([(0, 1.0), (1, 2.0), (2, 3.0)]);
         model.add_sos1([(2, 1.0), (3, 2.0)]);
-        let range = &[0.0, 1.0, 2.0][..];
-        assert_lowering_matches(&model, &[range, range, range, range]);
+        case(model, &[TO_TWO, TO_TWO, TO_TWO, TO_TWO])
     }
 
-    #[test]
-    fn sos2_weights_out_of_order() {
+    fn sos2_weights_out_of_order() -> Case {
         let mut model = integer_model(&[(0, 2), (0, 2), (0, 2), (0, 2)]);
         // the order is v0, v3, v2, v1
         model.add_sos2([(2, 3.0), (0, -1.0), (3, 2.0), (1, 4.0)]);
-        let range = &[0.0, 1.0, 2.0][..];
-        assert_lowering_matches(&model, &[range, range, range, range]);
+        case(model, &[TO_TWO, TO_TWO, TO_TWO, TO_TWO])
     }
 
-    #[test]
-    fn members_that_are_always_zero() {
+    fn members_that_are_always_zero() -> Case {
         let mut model = integer_model(&[(0, 2), (0, 2)]);
         model.add_variable("zero", VariableType::Real(0.0, 0.0));
         // v0 and v1 are not adjacent, zero is between them
         model.add_sos2([(0, 1.0), (2, 2.0), (1, 3.0)]);
         model.add_sos1([(0, 1.0), (2, 2.0)]);
-        let range = &[0.0, 1.0, 2.0][..];
-        assert_lowering_matches(&model, &[range, range, &[0.0, 1.0]]);
+        case(model, &[TO_TWO, TO_TWO, BINARY])
+    }
+
+    fn cases() -> Vec<Case> {
+        vec![
+            sos1_with_mixed_signs(),
+            sos2_with_mixed_signs(),
+            sos1_member_that_is_never_zero(),
+            sos2_member_that_is_never_zero(),
+            negative_ranges(),
+            binary_members(),
+            sos1_continuous_members(),
+            sos2_continuous_members(),
+            overlapping_sets(),
+            sets_of_one_two_and_three_members(),
+            sos2_weights_out_of_order(),
+            members_that_are_always_zero(),
+        ]
+    }
+
+    #[test]
+    fn lowering_sos1_with_mixed_signs() {
+        assert_lowering_matches(&sos1_with_mixed_signs());
+    }
+
+    #[test]
+    fn lowering_sos2_with_mixed_signs() {
+        assert_lowering_matches(&sos2_with_mixed_signs());
+    }
+
+    #[test]
+    fn lowering_bounds_that_exclude_zero() {
+        assert_lowering_matches(&sos1_member_that_is_never_zero());
+        assert_lowering_matches(&sos2_member_that_is_never_zero());
+    }
+
+    #[test]
+    fn lowering_negative_ranges() {
+        assert_lowering_matches(&negative_ranges());
+    }
+
+    #[test]
+    fn lowering_binary_members() {
+        assert_lowering_matches(&binary_members());
+    }
+
+    #[test]
+    fn lowering_continuous_members() {
+        assert_lowering_matches(&sos1_continuous_members());
+        assert_lowering_matches(&sos2_continuous_members());
+    }
+
+    #[test]
+    fn lowering_overlapping_sets() {
+        assert_lowering_matches(&overlapping_sets());
+    }
+
+    #[test]
+    fn lowering_sets_of_one_two_and_three_members() {
+        assert_lowering_matches(&sets_of_one_two_and_three_members());
+    }
+
+    #[test]
+    fn lowering_sos2_weights_out_of_order() {
+        assert_lowering_matches(&sos2_weights_out_of_order());
+    }
+
+    #[test]
+    fn lowering_members_that_are_always_zero() {
+        assert_lowering_matches(&members_that_are_always_zero());
     }
 
     #[test]
@@ -756,6 +838,172 @@ mod microlp {
         let value = |name: &str| f64::from(solution.value_of(name).unwrap());
         assert!((value("l_1") - 0.5).abs() < 1e-9);
         assert!((value("l_2") - 0.5).abs() < 1e-9);
+    }
+
+    /// The optimum and its assignment, for a model with no limit configured.
+    fn optimum(model: &LinearModel) -> (f64, Vec<f64>) {
+        let solution = solve_milp_lp_problem(model)
+            .unwrap_or_else(|error| panic!("{error} in\n{model}"))
+            .into_solution()
+            .unwrap();
+        let values = solution
+            .assignment()
+            .iter()
+            .map(|assignment| f64::from(assignment.value))
+            .collect();
+        (solution.value(), values)
+    }
+
+    /// The same model with the sets passed to microlp natively and lowered
+    /// to binaries and rows must have the same optimum.
+    fn assert_native_matches_lowering(model: &LinearModel) {
+        let lowered = lower_sos(model).unwrap().into_owned();
+        let n = model.variables().len();
+        let objectives: [Vec<f64>; 4] = [
+            vec![1.0; n],
+            (0..n)
+                .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
+                .collect(),
+            (0..n).map(|i| (i + 1) as f64).collect(),
+            (0..n).map(|i| 0.5 - i as f64).collect(),
+        ];
+        for objective in objectives {
+            for direction in [OptimizationType::Min, OptimizationType::Max] {
+                let mut native = model.clone();
+                native.set_objective(objective.clone(), direction.clone());
+                let mut reference = lowered.clone();
+                reference.set_objective(objective.clone(), direction.clone());
+                let (value, values) = optimum(&native);
+                let (expected, _) = optimum(&reference);
+                // microlp accepts a binary within its integrality tolerance
+                // of 0 or 1, and in the lowered model a big-M coefficient
+                // scales that slack, so the two optima may differ by more
+                // than the tolerance itself
+                assert!(
+                    (value - expected).abs() < 1e-5,
+                    "{value} != {expected} for {direction:?} {objective:?} in\n{model}"
+                );
+                assert!(respects_sets(model, &values, 1e-6), "{values:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn native_sets_match_the_lowering() {
+        for case in cases() {
+            assert_native_matches_lowering(&case.model);
+        }
+        assert_native_matches_lowering(&with_set(continuous_model()));
+        assert_native_matches_lowering(&piecewise_linear(true));
+    }
+
+    #[test]
+    fn piecewise_linear_function_natively() {
+        let solution = solve_milp_lp_problem(&piecewise_linear(true))
+            .unwrap()
+            .into_solution()
+            .unwrap();
+        assert!((solution.value() - 2.0).abs() < 1e-9);
+        let lowered = lower_sos(&piecewise_linear(true)).unwrap().into_owned();
+        assert!((optimum(&lowered).0 - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn members_bounded_only_by_rows() {
+        // -2 <= x <= 3 and y in [0, 4]: y alone is best
+        let mut model = LinearModel::new();
+        model.add_variable("x", UNBOUNDED);
+        model.add_variable("y", VariableType::NonNegativeReal(0.0, 4.0));
+        model.set_objective(vec![1.0, 1.0], OptimizationType::Max);
+        model.add_constraint(vec![1.0], Comparison::LessOrEqual, 3.0);
+        model.add_constraint(vec![1.0], Comparison::GreaterOrEqual, -2.0);
+        model.add_sos1([(0, 1.0), (1, 2.0)]);
+        let (value, values) = optimum(&model);
+        assert!((value - 4.0).abs() < 1e-9);
+        assert!(values[0].abs() < 1e-9);
+
+        // with 1 <= x, x is never zero: microlp sees x within [0, 3], and
+        // the row keeps it away from zero
+        model.add_constraint(vec![1.0], Comparison::GreaterOrEqual, 1.0);
+        let (value, values) = optimum(&model);
+        assert!((value - 3.0).abs() < 1e-6);
+        assert!(values[1].abs() < 1e-9);
+
+        // a declared bound microlp counts as infinite is filled too
+        let mut model = LinearModel::new();
+        model.add_variable("x", VariableType::Real(0.0, 2f64.powi(52)));
+        model.add_variable("y", VariableType::NonNegativeReal(0.0, 4.0));
+        model.set_objective(vec![2.0, 1.0], OptimizationType::Max);
+        model.add_constraint(vec![1.0], Comparison::LessOrEqual, 3.0);
+        model.add_sos1([(0, 1.0), (1, 2.0)]);
+        assert!((optimum(&model).0 - 6.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn unbounded_members_are_reported_by_name() {
+        let mut model = continuous_model();
+        model.add_variable("free", VariableType::non_negative_real());
+        model.add_named_sos(SosKind::Sos1, [(0, 1.0), (3, 2.0)], "pick");
+        assert!(matches!(
+            solve_milp_lp_problem(&model),
+            Err(SolverError::UnboundedSosMember { set, variables })
+                if set == "pick" && variables == ["free"]
+        ));
+    }
+
+    #[test]
+    fn a_continuous_model_with_sets_has_no_duals() {
+        let solution = solve_milp_lp_problem(&with_set(continuous_model()))
+            .unwrap()
+            .into_solution()
+            .unwrap();
+        assert_eq!(solution.status(), rooc::SolutionStatus::Optimal);
+        assert!(solution.shadow_prices().is_empty());
+    }
+
+    #[test]
+    fn sets_too_small_to_constrain_anything() {
+        let mut model = continuous_model();
+        // members of sets that constrain nothing need no bounds
+        model.add_variable("free", UNBOUNDED);
+        model.add_constraint(vec![0.0, 0.0, 0.0, 1.0], Comparison::LessOrEqual, 1.0);
+        model.add_sos1([(3, 1.0)]);
+        model.add_sos2([(3, 1.0), (0, 2.0)]);
+        model.add_sos1([]);
+        assert!((optimum(&model).0 - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn malformed_sets_are_errors_not_panics() {
+        let malformed: [&[(usize, f64)]; 5] = [
+            // a repeated member, in a set too small to constrain anything
+            &[(0, 1.0), (0, 2.0)],
+            &[(0, 1.0), (1, 2.0), (0, 3.0)],
+            // a member that is not a variable of the model
+            &[(0, 1.0), (9, 2.0)],
+            &[(0, 1.0), (1, f64::NAN)],
+            &[(0, 1.0), (1, f64::INFINITY)],
+        ];
+        for kind in [SosKind::Sos1, SosKind::Sos2] {
+            for members in malformed {
+                let mut model = continuous_model();
+                model.add_named_sos(kind, members.iter().copied(), "bad");
+                assert!(
+                    matches!(
+                        solve_milp_lp_problem(&model),
+                        Err(SolverError::InvalidSpecialOrderedSet { set, .. }) if set == "bad"
+                    ),
+                    "{kind:?} {members:?}"
+                );
+            }
+        }
+        // repeated weights are only wrong in a type 2 set
+        let mut model = continuous_model();
+        model.add_sos2([(0, 1.0), (1, 1.0), (2, 2.0)]);
+        assert_invalid(solve_milp_lp_problem(&model));
+        let mut model = continuous_model();
+        model.add_sos1([(0, 1.0), (1, 1.0), (2, 2.0)]);
+        assert!((optimum(&model).0 - 4.0).abs() < 1e-9);
     }
 
     #[test]
