@@ -10,7 +10,7 @@ export const RoocLanguage = {
     defaultToken: 'invalid',
     ignoreCase: true,
     tokenPostfix: '.rooc',
-    keywords: ["where", "for", "min", "max", "in", "as", "define", "let", 'solve', "and", "or", "not", "implies", "iff", "xor"],
+    keywords: ["where", "for", "min", "max", "in", "as", "define", "let", 'solve', "and", "or", "not", "implies", "iff", "xor", "sos1", "sos2"],
     literals: ["true", "false"],
     operators: ["+", "-", "/", "*", "!", "&&", "||", "=", "<=", ">=", "<", ">", "->", "<->"],
     symbols: /[=><!~?:&|+\-*\/\^%]+/,
@@ -167,6 +167,11 @@ function stringifyRuntimeEntry(entry: PossibleCompletionToken) {
         return [
             {value: createRoocFunctionSignature(entry)},
             {value: `[BlockFunction] ${entry.name}: ${entry.description}`},
+        ]
+    } else if (entry.type === "RuntimeConstraintForm") {
+        return [
+            {value: `\`\`\`rooc\n${entry.example}\n\`\`\``},
+            {value: `[Constraint] ${entry.name}: ${entry.description}`},
         ]
     } else if (entry.type === "RuntimeFunction") {
         return [
@@ -349,6 +354,14 @@ export function makeRoocCompletionToken(entry: PossibleCompletionToken) {
             insertText: `${entry.name} { }`,
             insertTextRules: languages.CompletionItemInsertTextRule.InsertAsSnippet,
             detail: `[BlockFunction] ${entry.name}: ${entry.description}`,
+        }
+    } else if (entry.type === "RuntimeConstraintForm") {
+        return {
+            label: entry.name,
+            kind: languages.CompletionItemKind.Keyword,
+            insertText: `${entry.name} { $0 }`,
+            insertTextRules: languages.CompletionItemInsertTextRule.InsertAsSnippet,
+            detail: `[Constraint] ${entry.name}: ${entry.description}`,
         }
     } else if (entry.type === "RuntimeFunction") {
         const pars = ",".repeat(entry.parameters.length - 1)

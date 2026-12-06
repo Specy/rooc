@@ -29,6 +29,8 @@ export function createRoocFunctionSignature(entry: PossibleCompletionToken){
         return `${entry.name}{ }`
     } else if(entry.type === "RuntimeBlockScopedFunction"){
         return `${entry.name}(){ }`
+    } else if(entry.type === "RuntimeConstraintForm"){
+        return `${entry.name} { }`
     }
     return ""
 }

@@ -1,6 +1,6 @@
 import hljs from 'highlight.js/lib/core';
 
-const hljskeywords = ["where", "for", "min", "max", "in", "s.t.", "as", "define", "let", "subject", "to", "solve", "and", "or", "not", "implies", "iff", "xor"]
+const hljskeywords = ["where", "for", "min", "max", "in", "s.t.", "as", "define", "let", "subject", "to", "solve", "and", "or", "not", "implies", "iff", "xor", "sos1", "sos2"]
 const hljsLiterals = ["true", "false"]
 const hljsOperators = ["<->", "->", "&&", "||", "<=", ">=", "=", "<", ">", "+", "-", "/", "*", "!"]
 export const highlightJsGrammar = {

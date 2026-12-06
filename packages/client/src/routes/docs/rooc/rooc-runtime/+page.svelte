@@ -32,6 +32,10 @@
             Inside of the scope you can define how to iterate over the data, and it will be available in the block for
             you to use.
         </li>
+        <li>
+            <a href="#constraint_forms">Constraint forms</a>: Whole constraints that are not comparisons, like the
+            special ordered sets sos1 and sos2
+        </li>
     </ul>
 
     <RoocFunctionsDocs/>
