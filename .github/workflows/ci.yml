@@ -292,7 +292,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      # Required for npm to attach a build provenance attestation.
+      # npm trusted publishing: the job authenticates to npm with a GitHub
+      # OIDC token instead of a stored npm token, and npm attaches a build
+      # provenance attestation automatically.
       id-token: write
 
     steps:
@@ -342,8 +344,12 @@ jobs:
         working-directory: packages/ts-lib
         run: npm run build-all
 
+      # Trusted publishing needs npm 11.5.1 or later.
+      - name: Update npm
+        run: npm install -g npm@11
+
+      # Authenticates through the trusted publisher configured for
+      # @specy/rooc on npmjs.com (repository Specy/rooc, workflow ci.yml).
       - name: Publish to npm
         working-directory: packages/ts-lib
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public --provenance
+        run: npm publish --access public
