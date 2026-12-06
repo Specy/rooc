@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { PipeDataType, Pipes, type RoocData} from "@specy/rooc";
+    import {type LinearModel, PipeDataType, Pipes, type RoocData, type SerializedSosWarning} from "@specy/rooc";
     import SyntaxHighlighter from "$cmp/SyntaxHighlighter.svelte";
     import ExpandableContainer from "$cmp/layout/ExpandableContainer.svelte";
     import PipeOptimalTableauRenderer from "$cmp/pipe/PipeOptimalTableauRenderer.svelte";
@@ -20,6 +20,15 @@
     }
 
     let {data, pipeStep, expanded = $bindable(false), id}: Props = $props();
+
+    function sosWarnings(model: LinearModel): SerializedSosWarning[] {
+        try {
+            return model.getSosWarnings()
+        } catch (e) {
+            console.error(e)
+            return []
+        }
+    }
 
     function detectRoocOrCplex(code: string){
         if(code.trim().toLowerCase().endsWith("end")){
@@ -63,6 +72,17 @@
     {:else if data.type === PipeDataType.LinearModel}
         <SyntaxHighlighter language="rooc" source={data.data.stringify()}
                            style="overflow-y: auto; overflow-x: auto; max-height: 50vh"/>
+        {#if pipeStep === Pipes.LinearModelPipe}
+            {@const warnings = sosWarnings(data.data)}
+            {#if warnings.length > 0}
+                <div class="sos-warnings">
+                    <b>{warnings.length === 1 ? 'Possible special ordered set' : `${warnings.length} possible special ordered sets`}</b>
+                    {#each warnings as warning}
+                        <div class="sos-warning">{warning.message}</div>
+                    {/each}
+                </div>
+            {/if}
+        {/if}
     {:else if data.type === PipeDataType.StandardLinearModel}
         <SyntaxHighlighter language="rooc" source={data.data.stringify()}
                            style="overflow-y: auto; overflow-x: auto; max-height: 50vh"/>
@@ -89,6 +109,21 @@
     pre {
         overflow-x: auto;
         max-height: 50vh
+    }
+
+    .sos-warnings {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        margin-top: 0.5rem;
+        padding: 0.6rem 0.8rem;
+        border-left: 0.2rem solid var(--warn);
+        border-radius: 0.3rem;
+        background-color: var(--secondary-10);
+    }
+
+    .sos-warnings b {
+        color: var(--warn);
     }
 
 </style>

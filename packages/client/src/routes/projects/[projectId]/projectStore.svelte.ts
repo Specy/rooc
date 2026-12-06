@@ -1,11 +1,14 @@
 import type {Project} from "$stores/userProjectsStore.svelte";
 import {
     makeRoocFunction,
+    PipeDataType,
+    Pipes,
     type RoocData,
     type RoocFunction,
     RoocParser,
     RoocRunnablePipe,
-    type SerializedPrimitive
+    type SerializedPrimitive,
+    type SerializedSosWarning,
 } from "@specy/rooc";
 import {roocJsStd} from "$lib/Rooc/roocJsStd";
 import {runSandboxedCode} from "$lib/sandbox/sandbox";
@@ -62,6 +65,7 @@ export function createCompilerStore(project: Project) {
     async function run(override?: string) {
         project.content ??= override
         result = undefined
+        Monaco.setSosWarnings([])
         //wait for user functions to load in case they are being compiled
         await loadingUserFunctions
         try {
@@ -91,6 +95,7 @@ export function createCompilerStore(project: Project) {
                     latex: latex || undefined,
                     val: res.value,
                 }
+                Monaco.setSosWarnings(sosWarningsOf(res.value, project.pipes))
             } else {
                 const error = res.error as { context: RoocData[], error: string }
                 result = {
@@ -99,6 +104,7 @@ export function createCompilerStore(project: Project) {
                     context: error?.context ?? [],
                     error: error?.error ?? "",
                 }
+                Monaco.setSosWarnings(sosWarningsOf(error?.context ?? [], project.pipes))
             }
         } catch (e) {
             console.error(e)
@@ -154,4 +160,22 @@ async function getRuntimeFns(code: string, files: string[]) {
         functions,
         constants
     }
+}
+
+/**
+ * The SOS warnings of the linear model the compiler produced in a run. steps[0] is the
+ * source and steps[i] the output of pipes[i - 1]. Only the LinearModel pipe's output keeps
+ * the source spans, and a later linear model (after SOS lowering) has rows of its own
+ */
+export function sosWarningsOf(steps: RoocData[], pipes: { pipe: number }[]): SerializedSosWarning[] {
+    const warnings: SerializedSosWarning[] = []
+    steps.forEach((step, i) => {
+        if (step.type !== PipeDataType.LinearModel || pipes[i - 1]?.pipe !== Pipes.LinearModelPipe) return
+        try {
+            warnings.push(...step.data.getSosWarnings())
+        } catch (e) {
+            console.error(e)
+        }
+    })
+    return warnings
 }
