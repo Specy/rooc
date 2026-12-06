@@ -62,6 +62,21 @@ export const AppPipesMap = {
     }
 }  satisfies Record<InternalPipe, { loader: () => Promise<void>, fn: (data: JsPipableData) => JsPipableData }>
 
+/**
+ * Wraps an internal pipe for RoocRunnablePipe. The runner reads only thrown strings,
+ * an Error object reaches the user as "Error thrown in function", so the message is
+ * rethrown as a string.
+ */
+export function runnableInternalPipe(fn: (data: JsPipableData) => JsPipableData) {
+    return (data: JsPipableData): JsPipableData => {
+        try {
+            return fn(data)
+        } catch (e) {
+            throw e instanceof Error ? e.message : String(e)
+        }
+    }
+}
+
 
 let highs: Highs | null = null
 
@@ -97,6 +112,11 @@ function stringifyCoeff(c: number | null | undefined, isLower: boolean): string 
 export function highsSolver(data: JsPipableData): JsPipableData {
     if (data.type !== 'LinearModel') throw new Error('Invalid data type, expected LinearModel')
     if (!highs) throw new Error('HiGHS not loaded')
+    // HiGHS has no special ordered sets: without this check it would solve the model
+    // as if the sets were not there and return an assignment that breaks them
+    if ((data.value.sos_constraints?.length ?? 0) > 0) {
+        throw new Error('HiGHS does not support special ordered sets (sos1, sos2), add the "SOS lowering" pipe before the HiGHS solver')
+    }
     const domain = data.value.domain
     const cplexLp = linearModelToLp(data.value)
     return solveWithHIGHSUsingCplexLp(cplexLp, domain)
@@ -121,17 +141,20 @@ function solveWithHIGHSUsingCplexLp(lp: string, domain: Record<string, DomainVar
         const constraints = Object.fromEntries(solution.Rows.map(value => {
             return [value.Name, value.Primal]
         }))
+        // the wasm side requires assignment_by_name, which the LpSolution type does not list yet
+        const milpSolution = {
+            assignment: vars,
+            assignment_by_name: Object.fromEntries(vars.map(v => [v.name, v.value])),
+            constraints,
+            value: value
+        }
         return {
             type: "MILPSolution",
-            value: {
-                assignment: vars,
-                constraints,
-                value: value
-            }
+            value: milpSolution
         }
     } catch (e) {
         console.error(e)
-        throw new Error(e)
+        throw e instanceof Error ? e : new Error(String(e))
     }
 
 }
@@ -172,13 +195,22 @@ function linearModelToLp(model: SerializedLinearModel): string {
         const offset = model.objective_offset
         objectiveStr += ` ${offset >= 0 ? '+' : '-'} ${Math.abs(offset)}`
     }
-    const lpModel = `${model.optimization_type.type === "Max" ? 'Maximize' : 'Minimize'} 
+    const sos = (model.sos_constraints ?? []).map((s, index) => {
+        const base = s.name === "" ? `_sos${index + 1}` : s.name
+        const exists = names[base] !== undefined
+        names[base] = (names[base] ?? 0) + 1
+        const name = exists ? `${base}_${names[base]}` : base
+        const members = s.indices.map((v, k) => `${model.variables[v]}:${s.weights[k]}`)
+        return `${name}: ${s.kind.type === "Sos1" ? 'S1' : 'S2'}:: ${members.join(' ')}`
+    })
+    const lpModel = `${model.optimization_type.type === "Max" ? 'Maximize' : 'Minimize'}
     obj: ${objectiveStr}
 Subject To
     ${constraints.join('\n    ')}
 ${bounds.length > 0 ? 'Bounds\n    ' : ''}${bounds.join('\n    ')}
 ${integerVars.length > 0 ? 'General\n    ' : ''}${integerVars.join(' ')}
-${binaryVars.length > 0 ? 'Binary\n     ' : ''}${binaryVars.join(' ')}`
+${binaryVars.length > 0 ? 'Binary\n     ' : ''}${binaryVars.join(' ')}
+${sos.length > 0 ? 'SOS\n    ' : ''}${sos.join('\n    ')}`
     return lpModel.trim() + '\nEnd'
 }
 

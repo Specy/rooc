@@ -48,6 +48,7 @@ export const pipePresets = [
         Pipes.PreModelPipe,
         Pipes.ModelPipe,
         Pipes.LinearModelPipe,
+        Pipes.SosLoweringPipe,
         InternalPipe.HiGHS
     ]),
     makePipePreset("To standard form", [

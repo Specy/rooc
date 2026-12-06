@@ -11,7 +11,7 @@ import {roocJsStd} from "$lib/Rooc/roocJsStd";
 import {runSandboxedCode} from "$lib/sandbox/sandbox";
 import {Monaco} from "$lib/Monaco";
 import {createDebouncer} from "$cmp/pipe/utils";
-import {AppPipesMap} from "$lib/appPipes/AppPipes";
+import {AppPipesMap, runnableInternalPipe} from "$lib/appPipes/AppPipes";
 
 type RoocResult = ({
     ok: boolean,
@@ -74,7 +74,7 @@ export function createCompilerStore(project: Project) {
                 }else{
                     const internalPipe = AppPipesMap[p.pipe]
                     await internalPipe.loader()
-                    pipe.addPipe(internalPipe.fn)
+                    pipe.addPipe(runnableInternalPipe(internalPipe.fn))
                 }
             }
             const res = pipe.run(project.content, toConstantEntries(userDefinedData.constants), [

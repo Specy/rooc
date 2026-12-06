@@ -7,7 +7,7 @@
         pipeDataDescriptions,
         pipeDescriptions,
         ROOC_RUNTIME_FUNCTIONS, RUNTIME_BLOCK_FUNCTIONS,
-        RUNTIME_BLOCK_SCOPED_FUNCTIONS,
+        RUNTIME_BLOCK_SCOPED_FUNCTIONS, RUNTIME_CONSTRAINT_FORMS,
     } from "@specy/rooc/runtime";
     import Separator from "$cmp/misc/Separator.svelte";
     import Row from "$cmp/layout/Row.svelte";
@@ -19,6 +19,7 @@
     ];
     let blockFunctions = RUNTIME_BLOCK_FUNCTIONS.values();
     let blockScopedFunctions = RUNTIME_BLOCK_SCOPED_FUNCTIONS.values();
+    let constraintForms = RUNTIME_CONSTRAINT_FORMS.values();
 </script>
 
 <h2 id="functions">Functions</h2>
@@ -87,6 +88,26 @@
 
                                source={createRoocFunctionSignature(fun)}/>
             {fun.description}
+        </Card>
+    {/each}
+</Column>
+<Separator/>
+<h2 id="constraint_forms">Constraint forms</h2>
+<Column gap="0.5rem">
+    <Column gap="0.4rem" style="margin-bottom: 1rem;">
+        They are not expressions but whole constraints, written in the s.t. section like a comparison.
+        Like other constraints they can be named and expanded with a trailing for.
+        <br/>
+        <Card padding="0.8rem" style="overflow-x: auto">
+            <SyntaxHighlighter language="rooc" source={'pick: sos1 { x, y, z }'}/>
+        </Card>
+    </Column>
+    {#each constraintForms as form}
+        <Card padding="0.8rem" gap='0.2rem'>
+            <SyntaxHighlighter language="rooc"
+                               style="overflow-x: auto; padding-bottom: 0.5rem"
+                               source={form.example}/>
+            {form.description}
         </Card>
     {/each}
 </Column>
