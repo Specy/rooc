@@ -1,4 +1,10 @@
-import {findRoocCompletionTokens, findRoocExactToken, type PossibleCompletionToken, RoocParser,} from '@specy/rooc'
+import {
+    findRoocCompletionTokens,
+    findRoocExactToken,
+    type PossibleCompletionToken,
+    RoocParser,
+    type SerializedSosWarning,
+} from '@specy/rooc'
 import {type editor, type IDisposable, languages, MarkerSeverity, Position, Range} from 'monaco-editor'
 import {createRoocFunctionSignature, getFormattedRoocType, roocFunctionToRuntimeFunction} from './RoocUtils'
 import {roocJsStd} from "$lib/Rooc/roocJsStd";
@@ -325,14 +331,44 @@ export function createRoocRuntimeDiagnostics(model: editor.ITextModel, edit: typ
         edit.setModelMarkers(model, 'rooc', markers)
     }
 
+    // the SOS warnings come from a run, their spans point into the source of that run
+    const SOS_OWNER = 'rooc-sos'
+    let hasSosMarkers = false
+
+    function setSosWarnings(warnings: SerializedSosWarning[]) {
+        if (disposed) return
+        const markers = warnings.flatMap(w => w.spans.map(span => {
+            const start = model.getPositionAt(span.start)
+            const end = model.getPositionAt(span.start + span.len)
+            return {
+                startColumn: start.column,
+                endColumn: end.column,
+                startLineNumber: start.lineNumber,
+                endLineNumber: end.lineNumber,
+                message: w.message,
+                severity: MarkerSeverity.Warning,
+                source: 'Special ordered sets'
+            } satisfies editor.IMarkerData
+        }))
+        hasSosMarkers = markers.length > 0
+        edit.setModelMarkers(model, SOS_OWNER, markers)
+    }
+
     disposable.push(model.onDidChangeContent(() => {
+        if (hasSosMarkers) {
+            hasSosMarkers = false
+            edit.setModelMarkers(model, SOS_OWNER, [])
+        }
         debounce(callback, 250)
     }))
     ref.runDiagnosis = callback
+    ref.setSosWarnings = setSosWarnings
     return {
         dispose() {
             disposed = true
             ref.runDiagnosis = undefined
+            if (ref.setSosWarnings === setSosWarnings) ref.setSosWarnings = undefined
+            if (!model.isDisposed()) edit.setModelMarkers(model, SOS_OWNER, [])
             disposable.forEach(d => d.dispose())
         }
     }

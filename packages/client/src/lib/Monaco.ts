@@ -11,7 +11,7 @@ import {
     RoocLanguage
 } from './Rooc/RoocLanguage'
 import {getTsGlobal} from "$lib/sandbox/sandboxTsTypes";
-import type {SerializedPrimitiveKind} from "@specy/rooc";
+import type {SerializedPrimitiveKind, SerializedSosWarning} from "@specy/rooc";
 import type {NamedParameter, RuntimeFunction} from "@specy/rooc";
 import {getFormattedRoocType, roocFunctionToRuntimeFunction} from "$lib/Rooc/RoocUtils";
 import type {UserDefinedData} from "$src/routes/projects/[projectId]/projectStore.svelte";
@@ -24,6 +24,7 @@ export type RoocFnRef = {
     runtimeFunction: RuntimeFunction<NamedParameter[], SerializedPrimitiveKind>[]
     completionTokenSuggestions: RoocCompletionToken[]
     runDiagnosis?: () => void
+    setSosWarnings?: (warnings: SerializedSosWarning[]) => void
 }
 
 
@@ -112,6 +113,13 @@ class MonacoLoader {
         ]
         //refresh all the editors to reload the completion suggestions
         this.roocUserDataRef.runDiagnosis?.()
+    }
+
+    /**
+     * Marks the special ordered sets a run found written out by hand, until the source changes
+     */
+    setSosWarnings = (warnings: SerializedSosWarning[]) => {
+        this.roocUserDataRef.setSosWarnings?.(warnings)
     }
 
     registerLanguages = () => {
